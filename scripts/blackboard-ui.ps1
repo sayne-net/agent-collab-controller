@@ -5712,6 +5712,31 @@ function Set-AgIdHighWater {
     }
 }
 
+function Get-ArchivedAgreedSentences {
+    # HUM20: a decision promoted in an earlier round is recorded in that round's history archive.
+    # When its live Alignment row is later retired, the pad line that produced it still exists, so
+    # the promote keeps re-adding it and the section re-grows. Treat an archived decision as already
+    # present so a retired row is not silently re-created on the next load.
+    param([string]$BoardPath = $script:BlackboardPath)
+    $out = New-Object System.Collections.Generic.List[string]
+    $dir = if ($BoardPath) { Split-Path -Parent $BoardPath } else { $script:AiDir }
+    if (-not $dir) { return $out }
+    $hist = Join-Path $dir "history"
+    if (-not (Test-Path -LiteralPath $hist)) { return $out }
+    foreach ($f in @(Get-ChildItem -LiteralPath $hist -Filter "*.md" -File -ErrorAction SilentlyContinue)) {
+        try {
+            $t = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8)
+            $body = Get-LastMarkdownBody $t '##\s+Alignment\s*&\s*Agreed Decisions'
+            if ($body) {
+                foreach ($s in @(Get-AgreedSentences (Remove-DanglingSeparators $body))) {
+                    if ($s) { [void]$out.Add($s) }
+                }
+            }
+        } catch {}
+    }
+    return $out
+}
+
 function Format-AlignmentIds {
     param([string]$text)
     if ([string]::IsNullOrWhiteSpace($text)) { return $text }
@@ -7671,12 +7696,20 @@ function Load-BlackboardIntoUI {
             if ($currentPhase -and ($currentPhase -notmatch '^(?:ready|closed)$')) {
                 $sharedLines = @(Get-SharedAgreedLines $newCursorPad $newGeminiPad)
                 $existingAlignRows = @(Get-AgreedSentences $txtAlignment.Text)
+                # HUM20: a decision promoted in an earlier round (recorded in a history archive)
+                # counts as already present, so retiring its live row does not let it be re-added.
+                $archivedAlignRows = @(Get-ArchivedAgreedSentences)
                 $newAgreedItems = @()
                 foreach ($item in $sharedLines) {
                     if ($item -match '(?i)^\s*[*◦\-`"]*?\s*(?:Summary|Next)\b') { continue }
                     $alreadyInAlign = $false
                     foreach ($row in $existingAlignRows) {
                         if (Test-AgreedSentenceMatch $row $item) { $alreadyInAlign = $true; break }
+                    }
+                    if (-not $alreadyInAlign) {
+                        foreach ($row in $archivedAlignRows) {
+                            if (Test-AgreedSentenceMatch $row $item) { $alreadyInAlign = $true; break }
+                        }
                     }
                     if (-not $alreadyInAlign) {
                         foreach ($queued in $newAgreedItems) {
@@ -8516,6 +8549,47 @@ function Invoke-HeadlessUiTest {
             if ($revSavedPhase) { Set-Phase $revSavedPhase }
             if ($revSavedBoard -and (Test-Path -LiteralPath $revSavedBoard)) { Load-BlackboardIntoUI -fromTimer:$false }
             if (Test-Path -LiteralPath $revBoardPath) { Remove-Item -LiteralPath $revBoardPath -Force -ErrorAction SilentlyContinue }
+        }
+
+        # HUM20: a decision already promoted in an earlier round (present in a history archive) must
+        # not be re-promoted when its live Alignment row is retired — the promote treats archived
+        # decisions as already present, so the section stops re-growing on every load.
+        $archDir = Join-Path ([System.IO.Path]::GetTempPath()) ("bb-hum20-" + [guid]::NewGuid().ToString('N'))
+        $archUtf8 = New-Object System.Text.UTF8Encoding($false)
+        New-Item -ItemType Directory -Force -Path (Join-Path $archDir "history") | Out-Null
+        $archLine = "HUM20 archived decision must not re-promote"
+        [System.IO.File]::WriteAllText((Join-Path $archDir "history\arch.md"), ("## Alignment & Agreed Decisions`r`n`r`n- **Agreed**: [AG-1] $archLine`r`n"), $archUtf8)
+        $archBoard = Join-Path $archDir "blackboard.md"
+        $archBoardText = @(
+            "# Dual-Session Agent Blackboard","",
+            "> **Flow Control**: ``🟢 GO``","> **Project Phase**: ``review``","",
+            "## Alignment & Agreed Decisions","","",
+            "## Bugs","","_None_","",
+            "## Working Notes & Scratchpads","",
+            "### Human (Lead)","",
+            "### Antigravity Scratchpad","- **Agreed**: $archLine","",
+            "### Hermes Scratchpad","- **Agreed**: $archLine"
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($archBoard, $archBoardText, $archUtf8)
+        $archSavedBoard = $script:BlackboardPath
+        $archSavedAlign = $txtAlignment.Text
+        $archSavedDirty = $script:FormDirty
+        try {
+            $script:BlackboardPath = $archBoard
+            $script:FormDirty = $false
+            $txtAlignment.Text = ""
+            Load-BlackboardIntoUI -fromTimer:$false
+            if ($txtAlignment.Text -match [regex]::Escape($archLine)) {
+                Add-Fail "HUM20_NO_REPROMOTE_ARCHIVED align=[$($txtAlignment.Text)]"
+            } else {
+                Add-Pass "HUM20_NO_REPROMOTE_ARCHIVED"
+            }
+        } finally {
+            $script:BlackboardPath = $archSavedBoard
+            $txtAlignment.Text = $archSavedAlign
+            $script:FormDirty = $archSavedDirty
+            if ($archSavedBoard -and (Test-Path -LiteralPath $archSavedBoard)) { Load-BlackboardIntoUI -fromTimer:$false }
+            Remove-Item -LiteralPath $archDir -Recurse -Force -ErrorAction SilentlyContinue
         }
 
         # HUM1: Hermes Profile & Geometry Assert
