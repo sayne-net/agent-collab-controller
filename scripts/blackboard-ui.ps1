@@ -3598,20 +3598,46 @@ function Test-AgreedSentenceMatch {
     param([string]$a, [string]$b)
     if ([string]::IsNullOrWhiteSpace($a) -or [string]::IsNullOrWhiteSpace($b)) { return $false }
     if (Test-AlignmentRepeat $a $b) { return $true }
+    $stripCore = {
+        param([string]$line)
+        $s = $line -replace '^\s*\[AG-\d+\]\s*', ''
+        $s = $s -replace '`', ''
+        # Strip trailing parentheticals (e.g. "(lands after...)" or "(Hermes + Antigravity)")
+        while ($s -match '\s*\([^()]*\)\.?\s*$') {
+            $s = $s -replace '\s*\([^()]*\)\.?\s*$', ''
+        }
+        $s = ($s -replace '\s+', ' ').Trim().TrimEnd('.')
+        return $s
+    }
+    $cA = & $stripCore $a
+    $cB = & $stripCore $b
+    if ([string]::IsNullOrEmpty($cA) -or [string]::IsNullOrEmpty($cB)) { return $false }
+    if ($cA.Equals($cB, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+
     $getTopicKey = {
         param([string]$line)
         $clean = $line -replace '^\s*\[AG-\d+\]\s*', ''
-        if ($clean -match '(?i)^\s*(?:\[(AG-\d+)\]|(HUM\d+|CUR\d+|ANT\d+)\b)') {
+        if ($clean -match '(?i)^\s*(?:the\s+)?`?(?:\[(AG-\d+)\]|(HUM\d+_[A-Z0-9_]+)|(HUM\d+|CUR\d+|ANT\d+)\b)') {
             if ($Matches[1]) { return $Matches[1].ToUpperInvariant() }
             if ($Matches[2]) { return $Matches[2].ToUpperInvariant() }
+            if ($Matches[3]) { return $Matches[3].ToUpperInvariant() }
         }
         return ""
     }
     $kA = & $getTopicKey $a
     $kB = & $getTopicKey $b
-    if ($kA -and $kB -and ($kA -eq $kB)) { return $true }
-    $wA = @(Get-AlignmentWords ($a -replace '^\s*\[AG-\d+\]\s*', ''))
-    $wB = @(Get-AlignmentWords ($b -replace '^\s*\[AG-\d+\]\s*', ''))
+    if ($kA -and $kB) {
+        return ($kA -eq $kB)
+    }
+
+    $short = if ($cA.Length -le $cB.Length) { $cA } else { $cB }
+    $long  = if ($cA.Length -le $cB.Length) { $cB } else { $cA }
+    if ($short.Length -ge 24 -and $long.IndexOf($short, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        return $true
+    }
+
+    $wA = @(Get-AlignmentWords $cA)
+    $wB = @(Get-AlignmentWords $cB)
     if ($wA.Count -gt 0 -and $wB.Count -gt 0) {
         $setA = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
         $setB = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
@@ -8346,10 +8372,58 @@ function Invoke-HeadlessUiTest {
             } else {
                 Add-Fail "ALIGN_PROMOTE_IN_REVIEW align=[$($txtAlignment.Text)]"
             }
-            if ($revCount1 -eq 1 -and $revCount2 -eq 1) {
+
+            # Widened PROMOTE_IDEMPOTENT: populated Alignment against two-pad paraphrases (trailing parentheticals + cell keys) must stay constant across two loads.
+            $popContent = @(
+                "# Dual-Session Agent Blackboard",
+                "",
+                "> **Flow Control**: ``🟢 GO``",
+                "> **Project Phase**: ``discuss``",
+                "",
+                "## Agent Roles & Safety",
+                "",
+                "| Participant | Active Role | Status | Sign-off (Complete) |",
+                "|-------------|-------------|--------|---------------------|",
+                "| **Human (Lead)** | ``lead`` | Active | [ ] |",
+                "| **Antigravity** | ``advise`` | Active | [ ] |",
+                "| **Hermes** | ``advise`` | Active | [ ] |",
+                "",
+                "## Current Objective & Prompt",
+                "",
+                "HUM20 populated Alignment idempotency test",
+                "",
+                "## Alignment & Agreed Decisions",
+                "",
+                "- **Agreed**: [AG-20] the ``hum12_stats_disposition`` cell is updated to ``Fix, keep stats …`` decided by ``Hermes + Antigravity``; it is no longer an open question.",
+                "",
+                "- **Agreed**: [AG-25] the Alignment section is restored from the 19:41:04 archive as part of this change, not left empty. (lands after the dedupe fix is green and survives two load/save cycles).",
+                "",
+                "## Bugs",
+                "",
+                "_None_",
+                "",
+                "## Working Notes & Scratchpads",
+                "",
+                "### Human (Lead)",
+                "- Active steering notes.",
+                "",
+                "### Antigravity Scratchpad",
+                "- **Agreed**: ``hum12_stats_disposition`` is ``Fix, keep stats (wire `$btnStats click + filter/totals + kickoff attribution)`` (``Hermes + Antigravity``).",
+                "- **Agreed**: the Alignment section is restored from the 19:41:04 archive as part of this change, not left empty.",
+                "",
+                "### Hermes Scratchpad",
+                "- **Agree**"
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText($revBoardPath, $popContent, (New-Object System.Text.UTF8Encoding($false)))
+            $txtAlignment.Text = ""
+            Load-BlackboardIntoUI -fromTimer:$false
+            $popCount1 = @(Get-AgreedSentences $txtAlignment.Text).Count
+            Load-BlackboardIntoUI -fromTimer:$false
+            $popCount2 = @(Get-AgreedSentences $txtAlignment.Text).Count
+            if ($revCount1 -eq 1 -and $revCount2 -eq 1 -and $popCount1 -eq 2 -and $popCount2 -eq 2) {
                 Add-Pass "PROMOTE_IDEMPOTENT"
             } else {
-                Add-Fail "PROMOTE_IDEMPOTENT c1=$revCount1 c2=$revCount2"
+                Add-Fail "PROMOTE_IDEMPOTENT rev=$revCount1/$revCount2 pop=$popCount1/$popCount2"
             }
         } finally {
             $script:BlackboardPath = $revSavedBoard
