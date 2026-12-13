@@ -5726,11 +5726,10 @@ function Get-ArchivedAgreedSentences {
     foreach ($f in @(Get-ChildItem -LiteralPath $hist -Filter "*.md" -File -ErrorAction SilentlyContinue)) {
         try {
             $t = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8)
-            $body = Get-LastMarkdownBody $t '##\s+Alignment\s*&\s*Agreed Decisions'
-            if ($body) {
-                foreach ($s in @(Get-AgreedSentences (Remove-DanglingSeparators $body))) {
-                    if ($s) { [void]$out.Add($s) }
-                }
+            # Whole archive, not just its Alignment section: a decision promoted in a past round is
+            # recorded in that round's pads even when its Alignment row was later restored away.
+            foreach ($s in @(Get-AgreedSentences $t)) {
+                if ($s) { [void]$out.Add($s) }
             }
         } catch {}
     }
@@ -8558,7 +8557,7 @@ function Invoke-HeadlessUiTest {
         $archUtf8 = New-Object System.Text.UTF8Encoding($false)
         New-Item -ItemType Directory -Force -Path (Join-Path $archDir "history") | Out-Null
         $archLine = "HUM20 archived decision must not re-promote"
-        [System.IO.File]::WriteAllText((Join-Path $archDir "history\arch.md"), ("## Alignment & Agreed Decisions`r`n`r`n- **Agreed**: [AG-1] $archLine`r`n"), $archUtf8)
+        [System.IO.File]::WriteAllText((Join-Path $archDir "history\arch.md"), ("## Alignment & Agreed Decisions`r`n`r`n`r`n## Bugs`r`n`r`n_None_`r`n`r`n## Working Notes & Scratchpads`r`n`r`n### Antigravity Scratchpad`r`n- **Agreed**: [AG-1] $archLine`r`n"), $archUtf8)
         $archBoard = Join-Path $archDir "blackboard.md"
         $archBoardText = @(
             "# Dual-Session Agent Blackboard","",
