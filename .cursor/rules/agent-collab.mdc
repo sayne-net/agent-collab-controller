@@ -10,7 +10,7 @@ You are collaborating on this repository using the dual-session blackboard contr
 
 ## Golden Rules
 - **Canonical Board**: Read and update `.ai/blackboard.md` only. Never edit template or archived files (`blackboard.example.md`, `.ai/history/*`, `.ai/saved/*`).
-- **Scratchpad Editing**: Use targeted replacement to append or update progress under your assigned scratchpad heading only. Never overwrite the entire file or another participant's section.
+- **Scratchpad Editing (HUM8)**: Only modify bytes under your assigned scratchpad heading (plus your own `Sign-off (Complete)` cell when closing) and preserve the file's existing line endings (`CRLF` vs `LF`). **Rendered-identical reformatting is still a violation.** Use `pwsh .\scripts\board-append.ps1 -Seat "<Seat>" -Text "..." -Verify` as the sanctioned way to append to your pad. Never overwrite the entire file or another participant's section.
 - **Role Discipline**: Respect your active role in the blackboard table:
   - `implement`: Land code, tests, docs. Only one agent may hold implement at any time.
   - `review`: Read and audit working tree diffs, append review feedback.

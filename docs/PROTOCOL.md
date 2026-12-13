@@ -83,6 +83,10 @@ Intermediate advances do not commit or push git; final shipping remains safely o
 
 The Kickoff panel includes an **⇄ Auto-Switch** checkbox (`chkAutoSwitchSeat`, default off). When enabled, successfully copying or sending a prompt to `Seat 1` automatically flips the target dropdown to `Seat 2`, and vice versa. When the target is set to `Both`, Auto-Switch remains inactive.
 
+### Scratchpad Edits & Line Endings (HUM8)
+
+Agents must only modify bytes under their own `### <Seat> Scratchpad` heading (plus their own `Sign-off (Complete)` cell when closing) and must preserve the file's existing line endings (`CRLF` vs `LF`). **Rendered-identical reformatting of untouched sections or EOL conversion across the file is still a violation.** Use `pwsh .\scripts\board-append.ps1 -Seat "<Seat>" -Text "..." -Verify` as the sanctioned way to append a scratchpad note.
+
 ### Pushback & Chat Brevity
 
 1. **Constructive Pushback**: Agents are permitted to push back against the Lead when technical correctness or project safety is at stake. Put the full argument and justification into your scratchpad note first, then output at most one concise line in chat summarizing the pushback.

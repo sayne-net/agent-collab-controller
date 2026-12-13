@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Releases adopt 80's and 90's arcade game names as optional release codenames.
 
+## [v1.6.26] — Unreleased
+
+### Added
+- **Promoted UI round-trip suite (HUM6)**: Integrated two-cycle `RT_*` full-UI + scratchpad/cross-seat/fenced-pad round-trip assertions (`RT_CYCLE1_ROUNDTRIP`, `RT_CYCLE2_SUPERSEDES_CYCLE1`, `RT_SCRATCHPAD_AND_FENCE_ROUNDTRIP`, `RT_NO_LIVE_BOARD_MUTATION`) directly into `Invoke-HeadlessUiTest` in `scripts/blackboard-ui.ps1`.
+- **Opt-in live SMB & paste smoke script (HUM7)**: Added `scripts/smoke-live-smb-paste.ps1` (`-Smb` PASS/FAIL/SKIP on `\\10.0.0.183\Files`; `-Paste` manual eye-check with HWND/process log and `^a{DEL}` clear without submitting).
+- **EOL-preserving, pad-scoped edit tool & rule (HUM8)**: Added `scripts/board-append.ps1` (`-Seat`, `-Text`/`-TextFile`, `-SignOff`, `-Verify`) and documented the rule in `.cursor/rules/agent-collab.mdc`, `.agents/skills/blackboard/SKILL.md`, and `docs/PROTOCOL.md`, backed by headless check `HUM8_BOARD_APPEND_VERIFY`.
+
+### Fixed
+- **Hermes / DeepSeek New Chat dispatch (HUM9)**: Added `newChatVia`/`newChatKeys` profile fields (`.ai/clients.example.json` and `Get-ClientConfiguration`; `Hermes` = `keys`/`^n`, `DeepSeek` = `none`), fail-closed `Send-AgentChatPaste` handling (keeping `chkNewChatKickoff` armed when unverified or when `Both` mode partially fails), and headless regression `HUM9_HERMES_NEWCHAT`.
+
 ## [v1.6.25] — Unreleased
 
 ### Added

@@ -1686,8 +1686,8 @@ function Get-ClientConfiguration {
             "VS Code" = [PSCustomObject]@{ process = "Code"; description = "VS Code / GitHub Copilot" }
             "Terminal" = [PSCustomObject]@{ process = "WindowsTerminal"; description = "Windows Terminal (Claude Code, Aider, CLI)" }
             "Codex" = [PSCustomObject]@{ process = "ChatGPT"; description = "OpenAI Codex in the ChatGPT desktop app" }
-            "DeepSeek" = [PSCustomObject]@{ process = "DeepSeek Harness"; composerYFromBottom = 110; composerWidthPercent = 50; description = "DeepSeek V4 Flash (DeepSeek Harness IDE)" }
-            "Hermes" = [PSCustomObject]@{ process = "Hermes Agent"; aumid = "NousResearchInc.HermesAgent_sznbd6dv1j3v4!HermesBundled"; composerYFromBottom = 50; composerWidthPercent = 50; description = "NousResearch Hermes Agent (MSIX desktop app)" }
+            "DeepSeek" = [PSCustomObject]@{ process = "DeepSeek Harness"; composerYFromBottom = 110; composerWidthPercent = 50; newChatVia = "none"; newChatKeys = ""; description = "DeepSeek V4 Flash (DeepSeek Harness IDE)" }
+            "Hermes" = [PSCustomObject]@{ process = "Hermes Agent"; aumid = "NousResearchInc.HermesAgent_sznbd6dv1j3v4!HermesBundled"; composerYFromBottom = 50; composerWidthPercent = 50; newChatVia = "keys"; newChatKeys = "^n"; description = "NousResearch Hermes Agent (MSIX desktop app)" }
             "None" = [PSCustomObject]@{ process = ""; description = "Empty seat. Left out of kickoff and the sign-off gate." }
         }
     }
@@ -1709,14 +1709,26 @@ function Get-ClientConfiguration {
                     $obj.profiles | Add-Member -NotePropertyName "Codex" -NotePropertyValue ([PSCustomObject]@{ process = "ChatGPT"; description = "OpenAI Codex in the ChatGPT desktop app" }) -Force
                 }
                 if (-not $obj.profiles.PSObject.Properties['DeepSeek']) {
-                    $obj.profiles | Add-Member -NotePropertyName "DeepSeek" -NotePropertyValue ([PSCustomObject]@{ process = "DeepSeek Harness"; composerYFromBottom = 110; composerWidthPercent = 50; description = "DeepSeek V4 Flash (DeepSeek Harness IDE)" }) -Force
+                    $obj.profiles | Add-Member -NotePropertyName "DeepSeek" -NotePropertyValue ([PSCustomObject]@{ process = "DeepSeek Harness"; composerYFromBottom = 110; composerWidthPercent = 50; newChatVia = "none"; newChatKeys = ""; description = "DeepSeek V4 Flash (DeepSeek Harness IDE)" }) -Force
                 } elseif (-not $obj.profiles.DeepSeek.process -or $obj.profiles.DeepSeek.process -eq "harness") {
                     $obj.profiles.DeepSeek.process = "DeepSeek Harness"
                 }
+                if (-not $obj.profiles.DeepSeek.PSObject.Properties['newChatVia']) {
+                    $obj.profiles.DeepSeek | Add-Member -NotePropertyName "newChatVia" -NotePropertyValue "none" -Force
+                }
+                if (-not $obj.profiles.DeepSeek.PSObject.Properties['newChatKeys']) {
+                    $obj.profiles.DeepSeek | Add-Member -NotePropertyName "newChatKeys" -NotePropertyValue "" -Force
+                }
                 if (-not $obj.profiles.PSObject.Properties['Hermes']) {
-                    $obj.profiles | Add-Member -NotePropertyName "Hermes" -NotePropertyValue ([PSCustomObject]@{ process = "Hermes Agent"; aumid = "NousResearchInc.HermesAgent_sznbd6dv1j3v4!HermesBundled"; composerYFromBottom = 50; composerWidthPercent = 50; description = "NousResearch Hermes Agent (MSIX desktop app)" }) -Force
+                    $obj.profiles | Add-Member -NotePropertyName "Hermes" -NotePropertyValue ([PSCustomObject]@{ process = "Hermes Agent"; aumid = "NousResearchInc.HermesAgent_sznbd6dv1j3v4!HermesBundled"; composerYFromBottom = 50; composerWidthPercent = 50; newChatVia = "keys"; newChatKeys = "^n"; description = "NousResearch Hermes Agent (MSIX desktop app)" }) -Force
                 } elseif (-not $obj.profiles.Hermes.process) {
                     $obj.profiles.Hermes.process = "Hermes Agent"
+                }
+                if (-not $obj.profiles.Hermes.PSObject.Properties['newChatVia']) {
+                    $obj.profiles.Hermes | Add-Member -NotePropertyName "newChatVia" -NotePropertyValue "keys" -Force
+                }
+                if (-not $obj.profiles.Hermes.PSObject.Properties['newChatKeys']) {
+                    $obj.profiles.Hermes | Add-Member -NotePropertyName "newChatKeys" -NotePropertyValue "^n" -Force
                 }
                 if ($obj.profiles.PSObject.Properties['ChatGPT']) {
                     $obj.profiles.PSObject.Properties.Remove('ChatGPT')
@@ -6330,7 +6342,19 @@ function Safe-SetClipboard([string]$text) {
     return $false
 }
 
+$script:HeadlessSendKeysShim = $false
+$script:SendKeysLog = [System.Collections.Generic.List[string]]::new()
+$script:HeadlessFocusShim = $false
+$script:HeadlessFocusOk = $true
+$script:HeadlessClickShim = $false
+$script:HeadlessClickOk = $true
+$script:HeadlessClickCalls = 0
+
 function Safe-SendKeys([string]$keys) {
+    if ($script:HeadlessSendKeysShim) {
+        [void]$script:SendKeysLog.Add($keys)
+        return $true
+    }
     try {
         [System.Windows.Forms.SendKeys]::SendWait($keys)
         return $true
@@ -6338,6 +6362,26 @@ function Safe-SendKeys([string]$keys) {
         $script:LastPasteStatus = "SendKeys failed: $($_.Exception.Message)"
         return $false
     }
+}
+
+function Get-ClientNewChatConfig {
+    param(
+        [string]$ClientName,
+        [string]$DefaultVia = "none",
+        [string]$DefaultKeys = ""
+    )
+    $via = $DefaultVia
+    $keys = $DefaultKeys
+    if ($script:ClientConfig -and $script:ClientConfig.profiles -and $script:ClientConfig.profiles.PSObject.Properties[$ClientName]) {
+        $prof = $script:ClientConfig.profiles.$ClientName
+        if ($prof.PSObject.Properties['newChatVia'] -and -not [string]::IsNullOrWhiteSpace([string]$prof.newChatVia)) {
+            $via = [string]$prof.newChatVia
+        }
+        if ($prof.PSObject.Properties['newChatKeys']) {
+            $keys = [string]$prof.newChatKeys
+        }
+    }
+    return [PSCustomObject]@{ Via = $via; Keys = $keys }
 }
 
 function Get-ClientComposerGeometry {
@@ -6390,12 +6434,13 @@ function Send-AgentChatPaste {
         return $false
     }
     
-    if (-not [WinHelper]::FocusProcess($procName)) {
+    $focused = if ($script:HeadlessFocusShim) { $script:HeadlessFocusOk } else { [WinHelper]::FocusProcess($procName) }
+    if (-not $focused) {
         $script:LastPasteStatus = "window not found ($procName)"
         return $false
     }
     
-    Start-Sleep -Milliseconds 250
+    if (-not $script:HeadlessSendKeysShim) { Start-Sleep -Milliseconds 250 }
     
     switch ($clientName) {
         "Cursor" {
@@ -6466,31 +6511,58 @@ function Send-AgentChatPaste {
             return $true
         }
         "DeepSeek" {
+            $nc = Get-ClientNewChatConfig -ClientName "DeepSeek" -DefaultVia "none" -DefaultKeys ""
+            if ($newChat) {
+                if ($nc.Via -ne "keys" -or [string]::IsNullOrWhiteSpace($nc.Keys)) {
+                    $script:LastPasteStatus = "new chat unverified for DeepSeek"
+                    return $false
+                }
+                if (-not (Safe-SendKeys $nc.Keys)) { return $false }
+                if (-not $script:HeadlessSendKeysShim) { Start-Sleep -Milliseconds 700 }
+            }
             # DeepSeek Harness composer is not in the UI Automation tree. Verify click target via WindowFromPoint before pasting.
             $geom = Get-ClientComposerGeometry -ClientName "DeepSeek" -DefaultYFromBottom 110 -DefaultWidthPercent 50
-            if (-not [WinHelper]::ClickLowerComposer([WinHelper]::LastHwnd, $geom.YFromBottom, $geom.WidthPercent)) {
+            $clicked = if ($script:HeadlessClickShim) { $script:HeadlessClickCalls++; $script:HeadlessClickOk } else { [WinHelper]::ClickLowerComposer([WinHelper]::LastHwnd, $geom.YFromBottom, $geom.WidthPercent) }
+            if (-not $clicked) {
                 $script:LastPasteStatus = "click not verified: $([WinHelper]::LastError)"
                 return $false
             }
-            Start-Sleep -Milliseconds 200
+            if (-not $script:HeadlessSendKeysShim) { Start-Sleep -Milliseconds 200 }
             if (-not (Safe-SendKeys "^v")) { return $false }
-            Start-Sleep -Milliseconds 150
+            if (-not $script:HeadlessSendKeysShim) { Start-Sleep -Milliseconds 150 }
             if (-not (Safe-SendKeys "{ENTER}")) { return $false }
-            $script:LastPasteStatus = "ok"
+            $script:LastPasteStatus = if ($newChat) { "ok (new session)" } else { "ok" }
             return $true
         }
         "Hermes" {
             # Hermes Agent (MSIX desktop app): composer sits ~50px above bottom (distinct from DeepSeek's 110px).
+            # App-declared new-session shortcut is Ctrl+N ("New session Ctrl N"). Fail closed if unverified.
+            $nc = Get-ClientNewChatConfig -ClientName "Hermes" -DefaultVia "keys" -DefaultKeys "^n"
+            if ($newChat) {
+                if ($nc.Via -ne "keys" -or [string]::IsNullOrWhiteSpace($nc.Keys)) {
+                    $script:LastPasteStatus = "new chat unverified for Hermes"
+                    return $false
+                }
+                if (-not (Safe-SendKeys $nc.Keys)) { return $false }
+                if (-not $script:HeadlessSendKeysShim) {
+                    Start-Sleep -Milliseconds 700
+                    if (-not [WinHelper]::FocusProcess($procName)) {
+                        $script:LastPasteStatus = "window lost after new session ($procName)"
+                        return $false
+                    }
+                }
+            }
             $geom = Get-ClientComposerGeometry -ClientName "Hermes" -DefaultYFromBottom 50 -DefaultWidthPercent 50
-            if (-not [WinHelper]::ClickLowerComposer([WinHelper]::LastHwnd, $geom.YFromBottom, $geom.WidthPercent)) {
+            $clicked = if ($script:HeadlessClickShim) { $script:HeadlessClickCalls++; $script:HeadlessClickOk } else { [WinHelper]::ClickLowerComposer([WinHelper]::LastHwnd, $geom.YFromBottom, $geom.WidthPercent) }
+            if (-not $clicked) {
                 $script:LastPasteStatus = "click not verified: $([WinHelper]::LastError)"
                 return $false
             }
-            Start-Sleep -Milliseconds 200
+            if (-not $script:HeadlessSendKeysShim) { Start-Sleep -Milliseconds 200 }
             if (-not (Safe-SendKeys "^v")) { return $false }
-            Start-Sleep -Milliseconds 150
+            if (-not $script:HeadlessSendKeysShim) { Start-Sleep -Milliseconds 150 }
             if (-not (Safe-SendKeys "{ENTER}")) { return $false }
-            $script:LastPasteStatus = "ok"
+            $script:LastPasteStatus = if ($newChat) { "ok (new session)" } else { "ok" }
             return $true
         }
         default {
@@ -6808,7 +6880,8 @@ function Invoke-SendKickoffPrompt {
                     $gWhy = $script:LastPasteStatus
                 }
 
-                if ($cFocused -or $gFocused) {
+                $bothNewOk = ($skip1 -or $cFocused) -and ($skip2 -or $gFocused)
+                if ($bothNewOk) {
                     Complete-KickoffNewChatOneShot -didNew $doNew
                 }
                 if ($cFocused -and $gFocused) {
@@ -8242,6 +8315,55 @@ function Invoke-HeadlessUiTest {
             Add-Fail "HUM4_PASTE_VERIFY_SAFE clipEmpty=$clipEmptyOk clickNull=$clickNullOk err=[$([WinHelper]::LastError)]"
         }
 
+        # HUM9: Hermes & DeepSeek new-chat handling via headless SendKeysLog shim (no desktop side effects)
+        $origHermesVia = $script:ClientConfig.profiles.Hermes.newChatVia
+        $origHermesKeys = $script:ClientConfig.profiles.Hermes.newChatKeys
+        try {
+            $script:HeadlessSendKeysShim = $true
+            $script:HeadlessFocusShim = $true
+            $script:HeadlessFocusOk = $true
+            $script:HeadlessClickShim = $true
+            $script:HeadlessClickOk = $true
+
+            # (a) Fail-closed path: newChatVia = "none" must return $false, send nothing, and never click
+            $script:SendKeysLog.Clear()
+            $script:HeadlessClickCalls = 0
+            $script:ClientConfig.profiles.Hermes.newChatVia = "none"
+            $failClosedOk = -not (Send-AgentChatPaste -clientName "Hermes" -newChat $true)
+            $failClosedStatusOk = $script:LastPasteStatus -match 'new chat unverified'
+            $failClosedNoKeys = $script:SendKeysLog.Count -eq 0
+            $failClosedNoClick = $script:HeadlessClickCalls -eq 0
+
+            # Also verify DeepSeek defaults to fail-closed when newChat = $true
+            $dsFailClosed = -not (Send-AgentChatPaste -clientName "DeepSeek" -newChat $true)
+            $dsFailStatus = $script:LastPasteStatus -match 'new chat unverified'
+
+            # (b) Hermes Ctrl+N path: newChatVia = "keys", newChatKeys = "^n"
+            $script:SendKeysLog.Clear()
+            $script:HeadlessClickCalls = 0
+            $script:ClientConfig.profiles.Hermes.newChatVia = "keys"
+            $script:ClientConfig.profiles.Hermes.newChatKeys = "^n"
+            $hermesOk = Send-AgentChatPaste -clientName "Hermes" -newChat $true
+            $hermesStatusOk = $script:LastPasteStatus -match 'new session'
+            $idxN = $script:SendKeysLog.IndexOf("^n")
+            $idxV = $script:SendKeysLog.IndexOf("^v")
+            $hermesOrderOk = ($idxN -ge 0) -and ($idxV -gt $idxN) -and ($script:HeadlessClickCalls -eq 1)
+
+            if ($failClosedOk -and $failClosedStatusOk -and $failClosedNoKeys -and $failClosedNoClick -and $dsFailClosed -and $dsFailStatus -and $hermesOk -and $hermesStatusOk -and $hermesOrderOk) {
+                Add-Pass "HUM9_HERMES_NEWCHAT"
+            } else {
+                Add-Fail "HUM9_HERMES_NEWCHAT fc=$failClosedOk/$failClosedStatusOk/keys=$($script:SendKeysLog.Count)/clk=$($script:HeadlessClickCalls) ds=$dsFailClosed/$dsFailStatus hm=$hermesOk/$hermesStatusOk/ord=$hermesOrderOk"
+            }
+        } finally {
+            $script:HeadlessSendKeysShim = $false
+            $script:HeadlessFocusShim = $false
+            $script:HeadlessClickShim = $false
+            $script:SendKeysLog.Clear()
+            $script:HeadlessClickCalls = 0
+            $script:ClientConfig.profiles.Hermes.newChatVia = $origHermesVia
+            $script:ClientConfig.profiles.Hermes.newChatKeys = $origHermesKeys
+        }
+
         # HUM2 fenced-code heading edge + HUM5 Bugs clobber check
         $fencedBoard = @(
             "### Antigravity Scratchpad",
@@ -8737,6 +8859,343 @@ if ($guardSees -and $sameLength) {
 } else {
     Add-Fail "SAVE_GUARD_COMPARES_BYTES sees=$guardSees sameLength=$sameLength"
 }
+
+# HUM6: Promoted RT_* two-cycle full-UI + scratchpad round-trip checks on isolated temp board
+$rtOrigBoardPath = $script:BlackboardPath
+$rtOrigSeat1 = $cbSeat1Client.SelectedItem
+$rtOrigSeat2 = $cbSeat2Client.SelectedItem
+$rtOrigObjBase = $script:DiskObjectiveBaseline
+$rtOrigAlignBase = $script:DiskAlignmentBaseline
+$rtOrigBugsBase = $script:DiskBugsBaseline
+$rtOrigHumanBase = $script:DiskHumanNotesBaseline
+$rtOrigPadBytesBase = $script:DiskScratchpadBytesBaseline
+$rtLiveHashBefore = if ($rtOrigBoardPath -and (Test-Path -LiteralPath $rtOrigBoardPath)) {
+    (Get-FileHash -LiteralPath $rtOrigBoardPath -Algorithm SHA256).Hash
+} else { "" }
+
+$rtDir = Join-Path ([System.IO.Path]::GetTempPath()) ("bb-rt-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $rtDir -Force | Out-Null
+$rtBoard = Join-Path $rtDir "blackboard.md"
+$rtSeed = @(
+    "# Dual-Session Agent Blackboard",
+    "",
+    "> **Flow Control**: ``🟢 GO``",
+    "> **Project Phase**: ``ready``",
+    "> **Active Turn**: Human (Lead)",
+    "> **GitHub Issue**: none",
+    "> **Enabled Phases**: ``pitch,discuss,plan,implement,review,test,debrief``",
+    "> **Implementation Scope**: ``Code``",
+    "> **Last Updated**: 2026-01-01 00:00:00",
+    "",
+    "---",
+    "",
+    "## Agent Roles & Safety",
+    "",
+    "| Participant | Active Role | Status | Sign-off (Complete) |",
+    "|-------------|-------------|--------|---------------------|",
+    "| **Human (Lead)** | ``lead`` | Active | [ ] |",
+    "| **Antigravity** | ``idle`` | Active | [ ] |",
+    "| **Hermes** | ``idle`` | Active | [ ] |",
+    "",
+    "---",
+    "",
+    "## Current Objective & Prompt",
+    "",
+    "",
+    "---",
+    "",
+    "## Alignment & Agreed Decisions",
+    "",
+    "",
+    "---",
+    "",
+    "## Bugs",
+    "",
+    "_None_",
+    "",
+    "---",
+    "",
+    "## Working Notes & Scratchpads",
+    "",
+    "### Human (Lead)",
+    "- Active steering notes.",
+    "",
+    "### Antigravity Scratchpad",
+    "- (Antigravity updates here)",
+    "",
+    "### Hermes Scratchpad",
+    "- (Hermes updates here)"
+) -join "`r`n"
+[System.IO.File]::WriteAllText($rtBoard, $rtSeed, (New-Object System.Text.UTF8Encoding($false)))
+
+try {
+    $script:BlackboardPath = $rtBoard
+    Load-BlackboardIntoUI
+
+    $script:SuppressRoleDefault = $true
+    $script:SuppressPhaseAutoAdvance = $true
+
+    $setScope = {
+        param([string]$scopeVal)
+        if (-not $cbImplementMode) { return }
+        for ($i = 0; $i -lt $cbImplementMode.Items.Count; $i++) {
+            if ([string]$cbImplementMode.Items[$i].Content -eq $scopeVal) {
+                $cbImplementMode.SelectedIndex = $i
+                break
+            }
+        }
+    }
+    $clearAllControls = {
+        $script:SuppressTurnReset = $true
+        $script:SuppressFormDirty = $true
+        try {
+            $rbGo.IsChecked = $true
+            Set-Phase "ready"
+            $txtIssueNum.Text = ""
+            $txtIssueTitle.Text = ""
+            & $setScope "Code"
+            $cbCursorRole.SelectedIndex = 5
+            $cbGeminiRole.SelectedIndex = 5
+            $chkSignHuman.IsChecked = $false
+            $chkSignCursor.IsChecked = $false
+            $chkSignGemini.IsChecked = $false
+            $txtPrompt.Text = ""
+            if ($txtAlignment) { $txtAlignment.Text = "" }
+            if ($txtBugs) { $txtBugs.Text = "" }
+            $txtHumanNotes.Text = ""
+        } finally {
+            $script:SuppressTurnReset = $false
+            $script:SuppressFormDirty = $false
+        }
+    }
+
+    # --- Cycle 1 ---
+    $c1Obj = "RT-OBJ-C1-901"
+    $c1Align = "- **Agreed**: [AG-1] RT-ALIGN-C1-901"
+    $c1Bugs = "RT-BUG-C1-901"
+    $c1Notes = "- RT-NOTE-C1-901"
+
+    $cbSeat1Client.SelectedItem = "Antigravity"
+    $cbSeat2Client.SelectedItem = "Hermes"
+    $rbPause.IsChecked = $true
+    Set-Phase "discuss"
+    $txtIssueNum.Text = "101"
+    & $setScope "Submit GitHub Issues"
+    Set-ComboToRole $cbCursorRole "advise"
+    Set-ComboToRole $cbGeminiRole "advise"
+    $chkSignHuman.IsChecked = $true
+    $chkSignCursor.IsChecked = $false
+    $chkSignGemini.IsChecked = $true
+    $txtPrompt.Text = $c1Obj
+    if ($txtAlignment) { $txtAlignment.Text = $c1Align }
+    if ($txtBugs) { $txtBugs.Text = $c1Bugs }
+    $txtHumanNotes.Text = $c1Notes
+
+    Save-BlackboardContent -customPath $rtBoard
+    & $clearAllControls
+    Load-BlackboardIntoUI
+
+    $c1Disk = [System.IO.File]::ReadAllText($rtBoard, [System.Text.Encoding]::UTF8)
+    $c1Ok = ($c1Disk -match [regex]::Escape($c1Obj)) -and
+            ($c1Disk -match [regex]::Escape("RT-ALIGN-C1-901")) -and
+            ($c1Disk -match [regex]::Escape($c1Bugs)) -and
+            ($c1Disk -match [regex]::Escape($c1Notes)) -and
+            ($c1Disk -match '\*\*GitHub Issue\*\*:\s*#101') -and
+            ($c1Disk -match '\*\*Implementation Scope\*\*:\s*`Submit GitHub Issues`') -and
+            ($rbPause.IsChecked -eq $true) -and
+            ((Get-PhaseString) -eq "discuss") -and
+            ($txtIssueNum.Text.Trim() -eq "101") -and
+            (([string]$cbImplementMode.SelectedItem.Content) -eq "Submit GitHub Issues") -and
+            ($cbCursorRole.Text -eq "advise") -and
+            ($cbGeminiRole.Text -eq "advise") -and
+            ([bool]$chkSignHuman.IsChecked -eq $true) -and
+            ([bool]$chkSignCursor.IsChecked -eq $false) -and
+            ([bool]$chkSignGemini.IsChecked -eq $true) -and
+            ($txtPrompt.Text.Trim() -eq $c1Obj) -and
+            ($txtAlignment.Text -match [regex]::Escape("RT-ALIGN-C1-901")) -and
+            ($txtBugs.Text.Trim() -eq $c1Bugs) -and
+            ($txtHumanNotes.Text.Trim() -eq $c1Notes)
+
+    if ($c1Ok) {
+        Add-Pass "RT_CYCLE1_ROUNDTRIP"
+    } else {
+        Add-Fail "RT_CYCLE1_ROUNDTRIP diskObj=$($c1Disk -match [regex]::Escape($c1Obj)) diskAlign=$($c1Disk -match 'RT-ALIGN-C1-901') diskBugs=$($c1Disk -match [regex]::Escape($c1Bugs)) diskNotes=$($c1Disk -match [regex]::Escape($c1Notes)) scope=$([string]$cbImplementMode.SelectedItem.Content) r1=$($cbCursorRole.Text) r2=$($cbGeminiRole.Text) sH=$($chkSignHuman.IsChecked) s1=$($chkSignCursor.IsChecked) s2=$($chkSignGemini.IsChecked) uiAlign=$($txtAlignment.Text) uiBugs=$($txtBugs.Text) uiNotes=$($txtHumanNotes.Text)"
+    }
+
+    # --- Cycle 2: Distinct sentinels must supersede Cycle 1 on both disk and controls ---
+    $c2Obj = "RT-OBJ-C2-902"
+    $c2Align = "- **Agreed**: [AG-2] RT-ALIGN-C2-902"
+    $c2Bugs = "RT-BUG-C2-902"
+    $c2Notes = "- RT-NOTE-C2-902"
+
+    $cbSeat1Client.SelectedItem = "Cursor"
+    $cbSeat2Client.SelectedItem = "DeepSeek"
+    $rbStop.IsChecked = $true
+    Set-Phase "plan"
+    $txtIssueNum.Text = "202"
+    & $setScope "Code"
+    Set-ComboToRole $cbCursorRole "implement"
+    Set-ComboToRole $cbGeminiRole "review"
+    $chkSignHuman.IsChecked = $false
+    $chkSignCursor.IsChecked = $true
+    $chkSignGemini.IsChecked = $false
+    $txtPrompt.Text = $c2Obj
+    if ($txtAlignment) { $txtAlignment.Text = $c2Align }
+    if ($txtBugs) { $txtBugs.Text = $c2Bugs }
+    $txtHumanNotes.Text = $c2Notes
+
+    Save-BlackboardContent -customPath $rtBoard
+    & $clearAllControls
+    Load-BlackboardIntoUI
+
+    $c2Disk = [System.IO.File]::ReadAllText($rtBoard, [System.Text.Encoding]::UTF8)
+    $c1Absent = ($c2Disk -notmatch [regex]::Escape($c1Obj)) -and
+                ($c2Disk -notmatch [regex]::Escape("RT-ALIGN-C1-901")) -and
+                ($c2Disk -notmatch [regex]::Escape($c1Bugs)) -and
+                ($c2Disk -notmatch [regex]::Escape($c1Notes)) -and
+                ($c2Disk -notmatch '\*\*GitHub Issue\*\*:\s*#101') -and
+                ($c2Disk -notmatch '\*\*Implementation Scope\*\*:\s*`Submit GitHub Issues`')
+    $c2Ok = $c1Absent -and
+            ($c2Disk -match [regex]::Escape($c2Obj)) -and
+            ($c2Disk -match [regex]::Escape("RT-ALIGN-C2-902")) -and
+            ($c2Disk -match [regex]::Escape($c2Bugs)) -and
+            ($c2Disk -match [regex]::Escape($c2Notes)) -and
+            ($c2Disk -match '\*\*GitHub Issue\*\*:\s*#202') -and
+            ($c2Disk -match '\*\*Implementation Scope\*\*:\s*`Code`') -and
+            ($rbStop.IsChecked -eq $true) -and
+            ((Get-PhaseString) -eq "plan") -and
+            ($txtIssueNum.Text.Trim() -eq "202") -and
+            (([string]$cbImplementMode.SelectedItem.Content) -eq "Code") -and
+            ($cbCursorRole.Text -eq "implement") -and
+            ($cbGeminiRole.Text -eq "review") -and
+            ([bool]$chkSignHuman.IsChecked -eq $false) -and
+            ([bool]$chkSignCursor.IsChecked -eq $true) -and
+            ([bool]$chkSignGemini.IsChecked -eq $false) -and
+            ($txtPrompt.Text.Trim() -eq $c2Obj) -and
+            ($txtAlignment.Text -match [regex]::Escape("RT-ALIGN-C2-902")) -and
+            ($txtBugs.Text.Trim() -eq $c2Bugs) -and
+            ($txtHumanNotes.Text.Trim() -eq $c2Notes)
+
+    if ($c2Ok) {
+        Add-Pass "RT_CYCLE2_SUPERSEDES_CYCLE1"
+    } else {
+        Add-Fail "RT_CYCLE2_SUPERSEDES_CYCLE1 absent=$c1Absent phase=$(Get-PhaseString) issue=$($txtIssueNum.Text) stop=$($rbStop.IsChecked) obj=$($txtPrompt.Text)"
+    }
+
+    # --- Scratchpad + Cross-Seat Isolation + Fenced Heading Round-Trip ---
+    $padS1Sentinel = "RT-PAD-S1-UNIQUE-771"
+    $padS2Sentinel = "RT-PAD-S2-UNIQUE-882"
+    $padBoardRaw = $c2Disk
+    $s1Idx = $padBoardRaw.IndexOf("### Cursor Scratchpad")
+    $s2Idx = $padBoardRaw.IndexOf("### DeepSeek Scratchpad")
+    if ($s1Idx -ge 0 -and $s2Idx -gt $s1Idx) {
+        $eolRt = if ($padBoardRaw.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $newPadSection1 = @(
+            "### Cursor Scratchpad",
+            "- $padS1Sentinel",
+            '```markdown',
+            "### DeepSeek Scratchpad",
+            "- fenced-quote-should-not-split",
+            '```'
+        ) -join $eolRt
+        $newPadSection2 = @(
+            "### DeepSeek Scratchpad",
+            "- $padS2Sentinel"
+        ) -join $eolRt
+        $rebuiltPadBoard = $padBoardRaw.Substring(0, $s1Idx) + $newPadSection1 + $eolRt + $eolRt + $newPadSection2 + $eolRt
+        [System.IO.File]::WriteAllText($rtBoard, $rebuiltPadBoard, (New-Object System.Text.UTF8Encoding($false)))
+        $script:DiskScratchpadBytesBaseline = $null
+        Load-BlackboardIntoUI
+
+        $loadedS1Ok = ($script:LastCursorPad -match [regex]::Escape($padS1Sentinel)) -and ($script:LastCursorPad -notmatch [regex]::Escape($padS2Sentinel))
+        $loadedS2Ok = ($script:LastGeminiPad -match [regex]::Escape($padS2Sentinel)) -and ($script:LastGeminiPad -notmatch [regex]::Escape($padS1Sentinel))
+
+        # Control-driven save must preserve both pads and not split on fenced heading
+        $txtIssueNum.Text = "203"
+        Save-BlackboardContent -customPath $rtBoard
+        & $clearAllControls
+        Load-BlackboardIntoUI
+        $afterPadDisk = [System.IO.File]::ReadAllText($rtBoard, [System.Text.Encoding]::UTF8)
+
+        $savedS1Ok = ($script:LastCursorPad -match [regex]::Escape($padS1Sentinel)) -and ($script:LastCursorPad -match 'fenced-quote-should-not-split') -and ($script:LastCursorPad -notmatch [regex]::Escape($padS2Sentinel))
+        $savedS2Ok = ($script:LastGeminiPad -match [regex]::Escape($padS2Sentinel)) -and ($script:LastGeminiPad -notmatch [regex]::Escape($padS1Sentinel))
+        $h1Count = ([regex]::Matches($afterPadDisk, '(?m)^###\s+Cursor\s+Scratchpad')).Count
+        $h2Count = 0
+        $inF = $false
+        foreach ($ln in ($afterPadDisk -split '\r?\n')) {
+            if ($ln -match '^\s*(?:```|~~~)') { $inF = -not $inF; continue }
+            if (-not $inF -and $ln -match '^###\s+DeepSeek\s+Scratchpad') { $h2Count++ }
+        }
+        if ($loadedS1Ok -and $loadedS2Ok -and $savedS1Ok -and $savedS2Ok -and $h1Count -eq 1 -and $h2Count -eq 1) {
+            Add-Pass "RT_SCRATCHPAD_AND_FENCE_ROUNDTRIP"
+        } else {
+            Add-Fail "RT_SCRATCHPAD_AND_FENCE_ROUNDTRIP l1=$loadedS1Ok l2=$loadedS2Ok s1=$savedS1Ok s2=$savedS2Ok h1=$h1Count h2=$h2Count"
+        }
+    } else {
+        Add-Fail "RT_SCRATCHPAD_AND_FENCE_ROUNDTRIP missing scratchpad headings in temp board"
+    }
+} catch {
+    Add-Fail "RT_EXCEPTION: $($_.Exception.Message)"
+} finally {
+    $script:SuppressRoleDefault = $false
+    $script:SuppressPhaseAutoAdvance = $false
+    $script:BlackboardPath = $rtOrigBoardPath
+    $cbSeat1Client.SelectedItem = $rtOrigSeat1
+    $cbSeat2Client.SelectedItem = $rtOrigSeat2
+    $script:DiskObjectiveBaseline = $rtOrigObjBase
+    $script:DiskAlignmentBaseline = $rtOrigAlignBase
+    $script:DiskBugsBaseline = $rtOrigBugsBase
+    $script:DiskHumanNotesBaseline = $rtOrigHumanBase
+    $script:DiskScratchpadBytesBaseline = $rtOrigPadBytesBase
+    if ($rtDir -and (Test-Path -LiteralPath $rtDir)) {
+        Remove-Item -LiteralPath $rtDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($rtOrigBoardPath -and (Test-Path -LiteralPath $rtOrigBoardPath)) {
+        Load-BlackboardIntoUI
+    }
+}
+
+$rtLiveHashAfter = if ($rtOrigBoardPath -and (Test-Path -LiteralPath $rtOrigBoardPath)) {
+    (Get-FileHash -LiteralPath $rtOrigBoardPath -Algorithm SHA256).Hash
+} else { "" }
+if ($rtLiveHashBefore -eq $rtLiveHashAfter) {
+    Add-Pass "RT_NO_LIVE_BOARD_MUTATION"
+} else {
+    Add-Fail "RT_NO_LIVE_BOARD_MUTATION live board hash changed during RT_* tests"
+}
+
+# HUM8: Verify scripts/board-append.ps1 preserves section EOL and blank-line separator on a mixed-EOL board
+$baScript = Join-Path $PSScriptRoot "board-append.ps1"
+$baDir = Join-Path ([System.IO.Path]::GetTempPath()) ("bb-ba-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $baDir -Force | Out-Null
+$baBoard = Join-Path $baDir "blackboard.md"
+try {
+    # Prefix is LF-heavy so file-wide dominant EOL is LF, while Antigravity pad is CRLF with a trailing blank line
+    $mixedPrefix = "# Dual-Session Agent Blackboard`n`n> **Flow Control**: ``GO```n`n| **Antigravity** | ``advise`` | Active | [ ] |`n`n"
+    $agPad = "### Antigravity Scratchpad`r`n- existing crlf line`r`n`r`n"
+    $hermesPad = "### Hermes Scratchpad`r`n- keep me intact`r`n"
+    [System.IO.File]::WriteAllText($baBoard, ($mixedPrefix + $agPad + $hermesPad), (New-Object System.Text.UTF8Encoding($false)))
+
+    $baNoteFile = Join-Path $baDir "note.txt"
+    [System.IO.File]::WriteAllText($baNoteFile, "- appended line", (New-Object System.Text.UTF8Encoding($false)))
+    $baOut = & pwsh -NoProfile -ExecutionPolicy Bypass -File $baScript -Board $baBoard -Seat "Antigravity" -TextFile $baNoteFile -SignOff -Verify 2>&1
+    $baExit = $LASTEXITCODE
+    $baAfter = [System.IO.File]::ReadAllText($baBoard, [System.Text.Encoding]::UTF8)
+
+    $expectedPrefix = $mixedPrefix.Replace("[ ]", "[x]")
+    $expectedAgPad = "### Antigravity Scratchpad`r`n- existing crlf line`r`n- appended line`r`n`r`n"
+    $expectedAll = $expectedPrefix + $expectedAgPad + $hermesPad
+    if ($baExit -eq 0 -and ($baAfter -ceq $expectedAll)) {
+        Add-Pass "HUM8_BOARD_APPEND_VERIFY"
+    } else {
+        Add-Fail "HUM8_BOARD_APPEND_VERIFY exit=$baExit eq=$($baAfter -ceq $expectedAll) out=$($baOut -join ' ')"
+    }
+} finally {
+    if ($baDir -and (Test-Path -LiteralPath $baDir)) {
+        Remove-Item -LiteralPath $baDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 if ($fails.Count -eq 0) { Add-Pass "ALL"; return 0 }
     Add-Fail ("count " + $fails.Count)
     return 1
