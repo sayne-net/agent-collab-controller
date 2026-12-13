@@ -7599,7 +7599,12 @@ function Load-BlackboardIntoUI {
                     foreach ($row in $existingAlignRows) {
                         if (Test-AgreedSentenceMatch $row $item) { $alreadyInAlign = $true; break }
                     }
-                    if (-not $alreadyInAlign -and -not ($newAgreedItems -contains $item)) {
+                    if (-not $alreadyInAlign) {
+                        foreach ($queued in $newAgreedItems) {
+                            if (Test-AgreedSentenceMatch $queued $item) { $alreadyInAlign = $true; break }
+                        }
+                    }
+                    if (-not $alreadyInAlign) {
                         $newAgreedItems += $item
                     }
                 }
@@ -9510,6 +9515,7 @@ try {
 
     $liveLeaseJson = (@{ holder = "HUM22-LIVE"; acquiredUtc = [DateTime]::UtcNow.ToString("o"); ttlSeconds = 30 } | ConvertTo-Json -Compress)
     [System.IO.File]::WriteAllText($baLease, $liveLeaseJson, (New-Object System.Text.UTF8Encoding($false)))
+    # Speed hack: shorten only the 10s deadline to 1s; the timeout diagnostic block (existing/raw/delErr) is identical to production.
     $fastDiagScript = Join-Path $baDir "board-append-fastdiag.ps1"
     $fastDiagSrc = [System.IO.File]::ReadAllText($baScript, [System.Text.Encoding]::UTF8).Replace('AddSeconds(10)', 'AddSeconds(1)')
     [System.IO.File]::WriteAllText($fastDiagScript, $fastDiagSrc, (New-Object System.Text.UTF8Encoding($false)))
