@@ -10,13 +10,13 @@ Releases adopt 80's and 90's arcade game names as optional release codenames.
 
 ### Added
 - **Hermes Agent profile (HUM1)**: Added `Hermes` (`Hermes Agent` MSIX desktop app, AUMID `NousResearchInc.HermesAgent_sznbd6dv1j3v4!HermesBundled`, 50px lower composer offset) to `.ai/clients.example.json`, `Get-ClientConfiguration`, `Send-AgentChatPaste`, and headless test `HERMES_PROFILE`.
-- **Headless regression checks**: Added `HUM2_SEAT_TABLE_TRUTH`, `HUM2_ROUNDTRIP_DUPLICATE_AND_SUFFIX`, `PHASE_MANUAL_OVERRIDE_L3`, `HUM4_PASTE_VERIFY_SAFE`, and `HUM5_UNC_SKEW_AND_CLOBBER`.
+- **Headless regression checks**: Added `HERMES_PROFILE`, `HUM2_SEAT_TABLE_TRUTH`, `HUM2_ROUNDTRIP_DUPLICATE_AND_SUFFIX`, `HUM2_FENCED_HEADING_SAFE`, `PHASE_MANUAL_OVERRIDE_L3` (including sign-off latch-release recovery), `HUM4_PASTE_VERIFY_SAFE`, `HUM5_BUGS_AND_HUMAN_CLOBBER`, and `HUM5_UNC_SKEW_AND_CLOBBER`.
 
 ### Fixed
-- **Board seat & scratchpad corruption (HUM2)**: Seat identity is now resolved from the board's own role table before cached `workspaces`/`boardSeats`; unified read/write/sign-off/baseline on one suffix-tolerant scratchpad parser (`Get-SeatScratchpadFromRaw`) that removes the stale `Antigravity` alias from Seat 2 and collapses duplicate headings instead of absorbing them; `$script:DiskScriptIsNewer` now checks SHA256 hash so timestamp-only touches do not lock prompts.
+- **Board seat & scratchpad corruption (HUM2)**: Seat identity is now resolved from the board's own role table before cached `workspaces`/`boardSeats`; unified read/write/sign-off/baseline on one suffix-tolerant scratchpad parser (`Get-SeatScratchpadFromRaw`) that removes the stale `Antigravity` alias from Seat 2, ignores headings inside fenced code blocks, and collapses duplicate headings instead of absorbing them; `$script:DiskScriptIsNewer` now checks SHA256 hash so timestamp-only touches do not lock prompts.
 - **DeepSeek / Hermes paste verification (HUM4)**: `WinHelper::ClickLowerComposer` now verifies click target ownership via `WindowFromPoint` + `GetAncestor`; `Safe-SetClipboard` retries and returns `[bool]`; kickoff and re-prompt report step-level failure reasons instead of claiming blind success.
-- **Manual phase override with Auto Step on (HUM3)**: Kept `$cbPhase` enabled when Auto Step is active; manual phase changes latch auto-advance, clear sign-offs, and apply the phase's standard role pair.
-- **Network share board hardening (HUM5)**: Added `-c safe.directory=<root>` to all `git -C $script:RepoRoot` calls, whole-file Objective + Alignment clobber detection in `Save-BlackboardContent`, controller-local `.ai/saved` for UNC boards, and clock-skew tolerance in `Test-BoardLeaseStale`.
+- **Manual phase override with Auto Step on (HUM3)**: Kept `$cbPhase` enabled when Auto Step is active; manual phase changes latch auto-advance, clear sign-offs (marking uncheck observed so subsequent sign-offs release the latch and resume Auto Step), and apply the phase's standard role pair.
+- **Network share board hardening (HUM5)**: Added `-c safe.directory=<root>` to all `git -C $script:RepoRoot` calls, whole-file Objective + Alignment + Bugs + Human Notes clobber detection (`Resolve-ObjectiveSaveText`, `Resolve-BugsSaveText`, `Resolve-HumanNotesSaveText`) in `Save-BlackboardContent`, controller-local `.ai/saved` for UNC boards, and clock-skew tolerance in `Test-BoardLeaseStale`.
 
 ## [v1.5.1] — Galaga
 
