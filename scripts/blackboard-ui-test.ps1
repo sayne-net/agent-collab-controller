@@ -80,5 +80,8 @@ if ($logPassAll -and -not $logFail) {
     exit 0
 }
 $code = if ($proc.ExitCode -and $proc.ExitCode -ne 0) { $proc.ExitCode } else { 1 }
+if (Test-Path $log) {
+    Get-Content $log | Where-Object { $_ -match '^FAIL ' } | ForEach-Object { Write-Host $_ -ForegroundColor Red }
+}
 Write-Error "FAIL: Blackboard UI headless checks failed with exit code $code."
 exit $code

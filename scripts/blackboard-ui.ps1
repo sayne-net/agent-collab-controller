@@ -8437,7 +8437,11 @@ function Invoke-HeadlessUiTest {
         $revSavedAlign = $txtAlignment.Text
         $revSavedDirty = $script:FormDirty
         $revSavedPhase = Get-PhaseString
+        $revSavedS1 = $cbSeat1Client.SelectedItem
+        $revSavedS2 = $cbSeat2Client.SelectedItem
         try {
+            $cbSeat1Client.SelectedItem = "Antigravity"
+            $cbSeat2Client.SelectedItem = "Hermes"
             $revContent = @(
                 "# Dual-Session Agent Blackboard",
                 "",
@@ -8542,6 +8546,8 @@ function Invoke-HeadlessUiTest {
                 Add-Fail "PROMOTE_IDEMPOTENT rev=$revCount1/$revCount2 pop=$popCount1/$popCount2"
             }
         } finally {
+            $cbSeat1Client.SelectedItem = $revSavedS1
+            $cbSeat2Client.SelectedItem = $revSavedS2
             $script:BlackboardPath = $revSavedBoard
             $txtAlignment.Text = $revSavedAlign
             $script:FormDirty = $revSavedDirty
