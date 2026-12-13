@@ -2618,6 +2618,10 @@ function Set-ActiveBlackboardPath {
         $script:LastLoadedAlignment = ""
         $script:ObjectiveBaselineSet = $false
         $script:LastLoadedObjective = ""
+        $script:BugsBaselineSet = $false
+        $script:LastLoadedBugs = ""
+        $script:HumanNotesBaselineSet = $false
+        $script:LastLoadedHumanNotes = ""
         $script:LastCursorPad = $null
         $script:LastGeminiPad = $null
         $script:ActiveTurnOverride = $null
@@ -2649,6 +2653,10 @@ function Reload-ActiveBlackboard {
     $script:LastLoadedAlignment = ""
     $script:ObjectiveBaselineSet = $false
     $script:LastLoadedObjective = ""
+    $script:BugsBaselineSet = $false
+    $script:LastLoadedBugs = ""
+    $script:HumanNotesBaselineSet = $false
+    $script:LastLoadedHumanNotes = ""
     $script:LastCursorPad = $null
     $script:LastGeminiPad = $null
     $script:ActiveTurnOverride = $null
@@ -4560,8 +4568,10 @@ $cbPhase.add_SelectionChanged({
     }
     if ($isManualOverride -and $autoOn) {
         # HUM3: Manual phase override while Auto Step is on latches auto-advance so it cannot bounce back.
+        # Clear-SignoffBoxesForPhaseChange clears all sign-off boxes below, so mark UncheckObserved = $true
+        # so the next round of sign-offs can release the latch and resume Auto Step.
         $script:PhaseAdvanceGateLatched = $true
-        $script:PhaseAdvanceUncheckObserved = $false
+        $script:PhaseAdvanceUncheckObserved = $true
     } elseif (-not $script:SuppressAutoAdvanceLatchReset) {
         $script:PhaseAdvanceGateLatched = $false
         $script:PhaseAdvanceUncheckObserved = $false
@@ -4571,7 +4581,7 @@ $cbPhase.add_SelectionChanged({
         Clear-SignoffBoxesForPhaseChange
         if ($autoOn) {
             $script:PhaseAdvanceGateLatched = $true
-            $script:PhaseAdvanceUncheckObserved = $false
+            $script:PhaseAdvanceUncheckObserved = $true
             if ($txtStatus) { $txtStatus.Text = "Manual phase override to '$(Get-PhaseString)' (Auto Step latched; sign-offs cleared, phase roles applied)." }
         }
     }
@@ -5242,12 +5252,30 @@ function Get-SeatScratchpadBody {
 
     $blocks = New-Object System.Collections.Generic.List[string]
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    # Precompute which lines sit inside fenced code blocks (``` or ~~~) so quoted headings inside a pad are never treated as boundaries.
+    $inFence = New-Object bool[] $lines.Count
+    $fenceChar = ""
+    for ($fi = 0; $fi -lt $lines.Count; $fi++) {
+        if ($lines[$fi] -match '^\s*(```|~~~)') {
+            $tok = $Matches[1]
+            if (-not $fenceChar) {
+                $fenceChar = $tok
+                $inFence[$fi] = $true
+                continue
+            } elseif ($tok -eq $fenceChar) {
+                $inFence[$fi] = $true
+                $fenceChar = ""
+                continue
+            }
+        }
+        $inFence[$fi] = [bool]$fenceChar
+    }
     $i = 0
     while ($i -lt $lines.Count) {
-        if (& $isSeatMatch $lines[$i]) {
+        if (-not $inFence[$i] -and (& $isSeatMatch $lines[$i])) {
             $j = $i + 1
             while ($j -lt $lines.Count) {
-                if (& $isAnyParticipantHeading $lines[$j]) { break }
+                if (-not $inFence[$j] -and (& $isAnyParticipantHeading $lines[$j])) { break }
                 $j++
             }
             if ($j -gt ($i + 1)) {
@@ -5940,6 +5968,60 @@ function Resolve-ObjectiveSaveText {
     return [pscustomobject]@{ Text = $box; Source = "box" }
 }
 
+function Get-BugsBodyFromRaw {
+    param([string]$Raw)
+    if ([string]::IsNullOrEmpty($Raw)) { return "" }
+    $b = (Remove-DanglingSeparators (Get-LastMarkdownBody $Raw '##\s+Bugs')).Trim()
+    if ($b -eq "_None_") { return "" }
+    return $b
+}
+
+function Resolve-BugsSaveText {
+    param([string]$Textbox, [string]$DiskRaw)
+    $box = (Remove-DanglingSeparators $Textbox).Trim()
+    if ($box -eq "_None_") { $box = "" }
+    if (-not $script:BugsBaselineSet) {
+        return [pscustomobject]@{ Text = $box; Source = "box" }
+    }
+    $disk = Get-BugsBodyFromRaw $DiskRaw
+    $last = if ($null -ne $script:LastLoadedBugs) { ([string]$script:LastLoadedBugs).Trim() } else { "" }
+    if ($last -eq "_None_") { $last = "" }
+    $diskChanged = ($disk -ne $last)
+    $boxChanged = ($box -ne $last)
+    if ($diskChanged -and -not $boxChanged) {
+        return [pscustomobject]@{ Text = $disk; Source = "disk" }
+    }
+    if ($diskChanged -and $boxChanged) {
+        return [pscustomobject]@{ Text = $box; Source = "conflict" }
+    }
+    return [pscustomobject]@{ Text = $box; Source = "box" }
+}
+
+function Get-HumanNotesBodyFromRaw {
+    param([string]$Raw)
+    if ([string]::IsNullOrEmpty($Raw)) { return "" }
+    return (Remove-DanglingSeparators (Get-LastMarkdownBody $Raw '(?:###|##)\s+(?:Human(?:\s+\(Lead\))?|[^\r\n]+?\s+\(Lead\)|Lead)')).Trim()
+}
+
+function Resolve-HumanNotesSaveText {
+    param([string]$Textbox, [string]$DiskRaw)
+    $box = (Remove-DanglingSeparators $Textbox).Trim()
+    if (-not $script:HumanNotesBaselineSet) {
+        return [pscustomobject]@{ Text = $box; Source = "box" }
+    }
+    $disk = Get-HumanNotesBodyFromRaw $DiskRaw
+    $last = if ($null -ne $script:LastLoadedHumanNotes) { ([string]$script:LastLoadedHumanNotes).Trim() } else { "" }
+    $diskChanged = ($disk -ne $last)
+    $boxChanged = ($box -ne $last)
+    if ($diskChanged -and -not $boxChanged) {
+        return [pscustomobject]@{ Text = $disk; Source = "disk" }
+    }
+    if ($diskChanged -and $boxChanged) {
+        return [pscustomobject]@{ Text = $box; Source = "conflict" }
+    }
+    return [pscustomobject]@{ Text = $box; Source = "box" }
+}
+
 function Resolve-AlignmentSaveText {
     param([string]$Textbox, [string]$DiskRaw)
     $box = (Format-AlignmentIds (Remove-DanglingSeparators $Textbox)).Trim()
@@ -6042,6 +6124,26 @@ function Save-BlackboardContent {
         $script:SuppressFormDirty = $true
         try { $txtAlignment.Text = $alignBody } finally { $script:SuppressFormDirty = $false }
     }
+    $bugsDecision = Resolve-BugsSaveText -Textbox $(if ($txtBugs) { $txtBugs.Text } else { "" }) -DiskRaw $diskForAlign
+    if ($bugsDecision.Source -eq "conflict") {
+        if ($txtStatus) { $txtStatus.Text = "Save skipped: Bugs changed on disk and in the box." }
+        return
+    }
+    $bugsBody = $bugsDecision.Text
+    if ($bugsDecision.Source -eq "disk" -and $txtBugs) {
+        $script:SuppressFormDirty = $true
+        try { $txtBugs.Text = $bugsBody } finally { $script:SuppressFormDirty = $false }
+    }
+    $humanDecision = Resolve-HumanNotesSaveText -Textbox $humanNotes -DiskRaw $diskForAlign
+    if ($humanDecision.Source -eq "conflict") {
+        if ($txtStatus) { $txtStatus.Text = "Save skipped: Human notes changed on disk and in the box." }
+        return
+    }
+    if ($humanDecision.Text) { $humanNotes = $humanDecision.Text }
+    if ($humanDecision.Source -eq "disk" -and $txtHumanNotes) {
+        $script:SuppressFormDirty = $true
+        try { $txtHumanNotes.Text = $humanNotes } finally { $script:SuppressFormDirty = $false }
+    }
 
     $q = [char]96
     $padPath = if ($customPath) { $customPath } else { $script:BlackboardPath }
@@ -6094,7 +6196,7 @@ function Save-BlackboardContent {
         "",
         "## Bugs",
         "",
-        $(if ($txtBugs -and $txtBugs.Text.Trim()) { $txtBugs.Text.Trim() } else { "_None_" }),
+        $(if ($bugsBody) { $bugsBody } else { "_None_" }),
         "",
         "---",
         "",
@@ -6140,6 +6242,18 @@ function Save-BlackboardContent {
                 return
             }
             $alignBody = $alignLate.Text
+            $bugsLate = Resolve-BugsSaveText -Textbox $bugsBody -DiskRaw $diskNow
+            if ($bugsLate.Source -eq "conflict") {
+                if ($txtStatus) { $txtStatus.Text = "Save skipped: Bugs changed on disk during save." }
+                return
+            }
+            $bugsBody = $bugsLate.Text
+            $humanLate = Resolve-HumanNotesSaveText -Textbox $humanNotes -DiskRaw $diskNow
+            if ($humanLate.Source -eq "conflict") {
+                if ($txtStatus) { $txtStatus.Text = "Save skipped: Human notes changed on disk during save." }
+                return
+            }
+            if ($humanLate.Text) { $humanNotes = $humanLate.Text }
             $pads = Read-SaveScratchpads -Path $padPath -Seat1 $s1 -Seat2 $s2 -Clear $false
             $cursorScratchpad = $pads.Cursor
             $geminiScratchpad = $pads.Gemini
@@ -6154,6 +6268,10 @@ function Save-BlackboardContent {
     $script:AlignmentBaselineSet = $true
     $script:LastLoadedObjective = $objectiveBody.Trim()
     $script:ObjectiveBaselineSet = $true
+    $script:LastLoadedBugs = $bugsBody.Trim()
+    $script:BugsBaselineSet = $true
+    $script:LastLoadedHumanNotes = $humanNotes.Trim()
+    $script:HumanNotesBaselineSet = $true
     $txtLastSaved.Text = "Last write: " + (Get-Date -Format "HH:mm:ss")
     $txtStatus.Text = "Saved blackboard to: " + $customPath
     Update-BlackboardViewer
@@ -7015,6 +7133,10 @@ $script:LastLoadedAlignment = ""
 $script:AlignmentBaselineSet = $false
 $script:LastLoadedObjective = ""
 $script:ObjectiveBaselineSet = $false
+$script:LastLoadedBugs = ""
+$script:BugsBaselineSet = $false
+$script:LastLoadedHumanNotes = ""
+$script:HumanNotesBaselineSet = $false
 $script:LastCursorPad = $null
 $script:LastGeminiPad = $null
 $script:ActiveTurnOverride = $null
@@ -7256,12 +7378,17 @@ function Load-BlackboardIntoUI {
                 $script:LastLoadedAlignment = $alignLoaded.Trim()
                 $script:AlignmentBaselineSet = $true
                 $bugsLoaded = Remove-DanglingSeparators (Get-LastMarkdownBody $raw '##\s+Bugs')
+                $bugsNorm = if ($bugsLoaded -and $bugsLoaded.Trim() -ne "_None_") { $bugsLoaded.Trim() } else { "" }
+                $script:LastLoadedBugs = $bugsNorm
+                $script:BugsBaselineSet = $true
                 if ($txtBugs) {
-                    if ($bugsLoaded -and $bugsLoaded.Trim() -ne "_None_") { $txtBugs.Text = $bugsLoaded.Trim() } else { $txtBugs.Text = "" }
+                    $txtBugs.Text = $bugsNorm
                     Update-BugsVisibility
                     Enter-ReconcilePhase
                 }
                 $humanLoaded = Remove-DanglingSeparators (Get-LastMarkdownBody $raw '(?:###|##)\s+(?:Human(?:\s+\(Lead\))?|[^\r\n]+?\s+\(Lead\)|Lead)')
+                $script:LastLoadedHumanNotes = if ($humanLoaded) { $humanLoaded.Trim() } else { "" }
+                $script:HumanNotesBaselineSet = $true
                 if ($humanLoaded) { $txtHumanNotes.Text = $humanLoaded }
                 $script:FormDirty = $false
             } else {
@@ -7278,7 +7405,17 @@ function Load-BlackboardIntoUI {
                     if ($alignLoaded -ne $txtAlignment.Text) {
                         $txtAlignment.Text = $alignLoaded
                     }
+                    $bugsLoaded = Remove-DanglingSeparators (Get-LastMarkdownBody $raw '##\s+Bugs')
+                    $bugsNorm = if ($bugsLoaded -and $bugsLoaded.Trim() -ne "_None_") { $bugsLoaded.Trim() } else { "" }
+                    $script:LastLoadedBugs = $bugsNorm
+                    $script:BugsBaselineSet = $true
+                    if ($txtBugs -and $bugsNorm -ne $txtBugs.Text.Trim()) {
+                        $txtBugs.Text = $bugsNorm
+                        Update-BugsVisibility
+                    }
                     $humanLoaded = Remove-DanglingSeparators (Get-LastMarkdownBody $raw '(?:###|##)\s+(?:Human(?:\s+\(Lead\))?|[^\r\n]+?\s+\(Lead\)|Lead)')
+                    $script:LastLoadedHumanNotes = if ($humanLoaded) { $humanLoaded.Trim() } else { "" }
+                    $script:HumanNotesBaselineSet = $true
                     if ($humanLoaded -and $humanLoaded -ne $txtHumanNotes.Text) {
                         $txtHumanNotes.Text = $humanLoaded
                     }
@@ -8079,10 +8216,17 @@ function Invoke-HeadlessUiTest {
             $rolesApplied = ($cbCursorRole.Text -eq "review" -and $cbGeminiRole.Text -eq "review")
             Check-PhaseAutoAdvance
             $phaseAfterCheck = Get-PhaseString
-            if ($cbPhaseEnabledInL3 -and $phaseAfterManual -eq "implement" -and $phaseAfterCheck -eq "implement" -and $latchedAfterManual -and $signsCleared -and $rolesApplied) {
+            # Recovery assertion: after manual override, checking all 3 sign-offs must release the latch and advance once.
+            $script:SuppressPhaseAutoAdvance = $false
+            $chkSignHuman.IsChecked = $true
+            $chkSignCursor.IsChecked = $true
+            $chkSignGemini.IsChecked = $true
+            $phaseAfterSignoff = Get-PhaseString
+            $latchAfterSignoff = [bool]$script:PhaseAdvanceGateLatched
+            if ($cbPhaseEnabledInL3 -and $phaseAfterManual -eq "implement" -and $phaseAfterCheck -eq "implement" -and $latchedAfterManual -and $signsCleared -and $rolesApplied -and $phaseAfterSignoff -eq "review" -and -not $latchAfterSignoff) {
                 Add-Pass "PHASE_MANUAL_OVERRIDE_L3"
             } else {
-                Add-Fail "PHASE_MANUAL_OVERRIDE_L3 enabled=$cbPhaseEnabledInL3 p1=$phaseAfterManual p2=$phaseAfterCheck latch=$latchedAfterManual cleared=$signsCleared roles=$rolesApplied ($($cbCursorRole.Text)/$($cbGeminiRole.Text))"
+                Add-Fail "PHASE_MANUAL_OVERRIDE_L3 enabled=$cbPhaseEnabledInL3 p1=$phaseAfterManual p2=$phaseAfterCheck p3=$phaseAfterSignoff latch=$latchedAfterManual latchAfter=$latchAfterSignoff cleared=$signsCleared roles=$rolesApplied ($($cbCursorRole.Text)/$($cbGeminiRole.Text))"
             }
         } finally {
             Set-AutoStepMode $hum3SavedAuto
@@ -8098,7 +8242,53 @@ function Invoke-HeadlessUiTest {
             Add-Fail "HUM4_PASTE_VERIFY_SAFE clipEmpty=$clipEmptyOk clickNull=$clickNullOk err=[$([WinHelper]::LastError)]"
         }
 
-        # HUM5: Lease clock-skew tolerance & whole-file Objective clobber protection
+        # HUM2 fenced-code heading edge + HUM5 Bugs clobber check
+        $fencedBoard = @(
+            "### Antigravity Scratchpad",
+            "- Real Antigravity note",
+            "``````markdown",
+            "### DeepSeek Scratchpad",
+            "- Quoted inside fence",
+            "``````",
+            "- Still Antigravity note",
+            "",
+            "### DeepSeek Scratchpad",
+            "- Real DeepSeek note"
+        ) -join "`n"
+        $fencedA = Get-SeatScratchpadFromRaw -Raw $fencedBoard -SeatName "Antigravity" -OtherSeatName "DeepSeek" -Slot 1
+        $fencedD = Get-SeatScratchpadFromRaw -Raw $fencedBoard -SeatName "DeepSeek" -OtherSeatName "Antigravity" -Slot 2
+        if (($fencedA -match 'Still Antigravity note') -and ($fencedD -eq '- Real DeepSeek note')) {
+            Add-Pass "HUM2_FENCED_HEADING_SAFE"
+        } else {
+            Add-Fail "HUM2_FENCED_HEADING_SAFE a=[$fencedA] d=[$fencedD]"
+        }
+
+        # HUM5: Lease clock-skew tolerance & whole-file Objective/Bugs/Human clobber protection
+        $savedBugsBase = $script:LastLoadedBugs
+        $savedBugsSet = $script:BugsBaselineSet
+        $savedHumanBase = $script:LastLoadedHumanNotes
+        $savedHumanSet = $script:HumanNotesBaselineSet
+        try {
+            $script:LastLoadedBugs = ""
+            $script:BugsBaselineSet = $true
+            $script:LastLoadedHumanNotes = "- Active steering notes."
+            $script:HumanNotesBaselineSet = $true
+            $diskExtraRaw = "## Bugs`r`n`r`n- Disk bug 1`r`n`r`n---`r`n`r`n### Human (Lead)`r`n- Updated steering`r`n`r`n### Antigravity Scratchpad`r`n- note"
+            $bugsDisk = Resolve-BugsSaveText -Textbox "" -DiskRaw $diskExtraRaw
+            $bugsConf = Resolve-BugsSaveText -Textbox "- Box bug 2" -DiskRaw $diskExtraRaw
+            $humanDisk = Resolve-HumanNotesSaveText -Textbox "- Active steering notes." -DiskRaw $diskExtraRaw
+            $humanConf = Resolve-HumanNotesSaveText -Textbox "- Box steering" -DiskRaw $diskExtraRaw
+            if ($bugsDisk.Source -eq "disk" -and $bugsDisk.Text -eq "- Disk bug 1" -and $bugsConf.Source -eq "conflict" -and $humanDisk.Source -eq "disk" -and $humanConf.Source -eq "conflict") {
+                Add-Pass "HUM5_BUGS_AND_HUMAN_CLOBBER"
+            } else {
+                Add-Fail "HUM5_BUGS_AND_HUMAN_CLOBBER bD=$($bugsDisk.Source) bC=$($bugsConf.Source) hD=$($humanDisk.Source) hC=$($humanConf.Source)"
+            }
+        } finally {
+            $script:LastLoadedBugs = $savedBugsBase
+            $script:BugsBaselineSet = $savedBugsSet
+            $script:LastLoadedHumanNotes = $savedHumanBase
+            $script:HumanNotesBaselineSet = $savedHumanSet
+        }
         $skewFresh = -not (Test-BoardLeaseStale ([pscustomobject]@{ acquiredUtc = [datetime]::UtcNow.AddSeconds(-40).ToString("o"); ttlSeconds = 30 }))
         $skewStale = Test-BoardLeaseStale ([pscustomobject]@{ acquiredUtc = [datetime]::UtcNow.AddMinutes(-5).ToString("o"); ttlSeconds = 30 })
         $savedObjBase = $script:LastLoadedObjective
