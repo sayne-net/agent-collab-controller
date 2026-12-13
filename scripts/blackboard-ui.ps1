@@ -9500,6 +9500,27 @@ try {
     } else {
         Add-Fail "HUM10_VERIFY_MUTATION exit=$mutExit out=$($mutOut -join ' ')"
     }
+
+    # HUM22: exercise board-append.ps1 lease fallback (corrupt JSON + backdated LastWriteTimeUtc) and live-lease timeout diagnostics
+    $baLease = Join-Path $baDir "lease.json"
+    [System.IO.File]::WriteAllText($baLease, "{corrupt-json", (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::SetLastWriteTimeUtc($baLease, [DateTime]::UtcNow.AddSeconds(-90))
+    $staleOut = & pwsh -NoProfile -ExecutionPolicy Bypass -File $baScript -Board $baBoard -Seat "Antigravity" -TextFile $baNoteFile -Verify 2>&1
+    $staleExit = $LASTEXITCODE
+
+    $liveLeaseJson = (@{ holder = "HUM22-LIVE"; acquiredUtc = [DateTime]::UtcNow.ToString("o"); ttlSeconds = 30 } | ConvertTo-Json -Compress)
+    [System.IO.File]::WriteAllText($baLease, $liveLeaseJson, (New-Object System.Text.UTF8Encoding($false)))
+    $fastDiagScript = Join-Path $baDir "board-append-fastdiag.ps1"
+    $fastDiagSrc = [System.IO.File]::ReadAllText($baScript, [System.Text.Encoding]::UTF8).Replace('AddSeconds(10)', 'AddSeconds(1)')
+    [System.IO.File]::WriteAllText($fastDiagScript, $fastDiagSrc, (New-Object System.Text.UTF8Encoding($false)))
+    $diagOut = & pwsh -NoProfile -ExecutionPolicy Bypass -File $fastDiagScript -Board $baBoard -Seat "Antigravity" -TextFile $baNoteFile -Verify 2>&1
+    $diagExit = $LASTEXITCODE
+    $diagStr = $diagOut -join ' '
+    if ($staleExit -eq 0 -and ($staleOut -join ' ') -match 'PASS: board-append verified' -and $diagExit -ne 0 -and $diagStr -match 'existing=live' -and $diagStr -match 'raw=\[') {
+        Add-Pass "HUM22_BOARD_APPEND_LEASE_DIAG"
+    } else {
+        Add-Fail "HUM22_BOARD_APPEND_LEASE_DIAG staleExit=$staleExit diagExit=$diagExit diag=[$diagStr]"
+    }
 } finally {
     if ($baDir -and (Test-Path -LiteralPath $baDir)) {
         Remove-Item -LiteralPath $baDir -Recurse -Force -ErrorAction SilentlyContinue
