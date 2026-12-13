@@ -5666,6 +5666,52 @@ function Test-AlignmentRepeat {
     return $a.Equals($b, [System.StringComparison]::OrdinalIgnoreCase)
 }
 
+function Get-AgIdHighWater {
+    # HUM23: the highest [AG-n] this board has ever issued, so a retired id is never re-used.
+    # Two sources: a persisted monotonic watermark (survives ids retired before the next archive)
+    # and the board's history archives (survives a lost watermark). The live ids are the caller's job.
+    param([string]$BoardPath = $script:BlackboardPath)
+    $max = 0
+    $dir = if ($BoardPath) { Split-Path -Parent $BoardPath } else { $script:AiDir }
+    if (-not $dir) { return 0 }
+    $sidecar = Join-Path $dir "ag-high-water.txt"
+    if (Test-Path -LiteralPath $sidecar) {
+        try {
+            $v = [int](([System.IO.File]::ReadAllText($sidecar, [System.Text.Encoding]::UTF8)).Trim())
+            if ($v -gt $max) { $max = $v }
+        } catch {}
+    }
+    $hist = Join-Path $dir "history"
+    if (Test-Path -LiteralPath $hist) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $hist -Filter "*.md" -File -ErrorAction SilentlyContinue)) {
+            try {
+                $t = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8)
+                foreach ($m in [regex]::Matches($t, '\[AG-(\d+)\]')) {
+                    $v = [int]$m.Groups[1].Value
+                    if ($v -gt $max) { $max = $v }
+                }
+            } catch {}
+        }
+    }
+    return $max
+}
+
+function Set-AgIdHighWater {
+    # Raise (never lower) the persisted watermark so a later promote cannot re-issue a retired id.
+    param([int]$Value, [string]$BoardPath = $script:BlackboardPath)
+    if ($Value -le 0) { return }
+    $dir = if ($BoardPath) { Split-Path -Parent $BoardPath } else { $script:AiDir }
+    if (-not $dir) { return }
+    $sidecar = Join-Path $dir "ag-high-water.txt"
+    $cur = 0
+    if (Test-Path -LiteralPath $sidecar) {
+        try { $cur = [int](([System.IO.File]::ReadAllText($sidecar, [System.Text.Encoding]::UTF8)).Trim()) } catch {}
+    }
+    if ($Value -gt $cur) {
+        try { [System.IO.File]::WriteAllText($sidecar, "$Value", (New-Object System.Text.UTF8Encoding($false))) } catch {}
+    }
+}
+
 function Format-AlignmentIds {
     param([string]$text)
     if ([string]::IsNullOrWhiteSpace($text)) { return $text }
@@ -5724,6 +5770,11 @@ function Format-AlignmentIds {
     # renumbers the rows above it and AG-n stays a stable handle for Demote.
     $n = 0
     foreach ($id in $keepIds) { if ($id -gt $n) { $n = $id } }
+    # HUM23: never re-use a retired id — floor the counter at the highest id this board has ever
+    # issued (including ids that survive only in archived snapshots), so retiring the top rows
+    # cannot let a later decision alias onto a dead [AG-n].
+    $hw = Get-AgIdHighWater
+    if ($hw -gt $n) { $n = $hw }
     $out = New-Object System.Collections.Generic.List[string]
     foreach ($line in $other) { [void]$out.Add($line) }
     for ($i = 0; $i -lt $keep.Count; $i++) {
@@ -5731,6 +5782,8 @@ function Format-AlignmentIds {
         if ($id -le 0) { $n++; $id = $n }
         [void]$out.Add("- **Agreed**: [AG-$id] $($keep[$i])")
     }
+    # HUM23: record the highest id issued so far, so a later pass cannot re-issue a retired id.
+    Set-AgIdHighWater -Value $n
     return ($out -join "`n`n")
 }
 
@@ -8172,6 +8225,37 @@ function Invoke-HeadlessUiTest {
         } else {
             Add-Fail "AG_IDS_STABLE five=$keptFive nine=$keptNine newId=$newId formatted=[$idFormatted]"
         }
+
+        # HUM23: a retired id must never be re-issued. With an archived snapshot carrying [AG-10]
+        # and only AG-1..AG-3 live, a brand-new decision must land on AG-11, not AG-4.
+        $hwDir = Join-Path ([System.IO.Path]::GetTempPath()) ("bb-hum23-" + [guid]::NewGuid().ToString('N'))
+        $hwHist = Join-Path $hwDir "history"
+        New-Item -ItemType Directory -Force -Path $hwHist | Out-Null
+        $hwUtf8 = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText((Join-Path $hwHist "arch.md"), "- **Agreed**: [AG-10] archived decision", $hwUtf8)
+        $hwBoard = Join-Path $hwDir "blackboard.md"
+        [System.IO.File]::WriteAllText($hwBoard, "# board", $hwUtf8)
+        $hwSavedBoard = $script:BlackboardPath
+        $script:BlackboardPath = $hwBoard
+        $hwOut = Format-AlignmentIds ("- **Agreed**: [AG-1] a`r`n`r`n- **Agreed**: [AG-2] b`r`n`r`n- **Agreed**: [AG-3] c`r`n`r`n- **Agreed**: brand new decision")
+        $script:BlackboardPath = $hwSavedBoard
+        $hwNewId = if ($hwOut -match '\[AG-(\d+)\] brand new decision') { [int]$Matches[1] } else { 0 }
+        if ($hwNewId -eq 11) { Add-Pass "HUM23_NO_ID_REUSE" } else { Add-Fail "HUM23_NO_ID_REUSE newId=$hwNewId out=[$hwOut]" }
+
+        # Sidecar source: with no archive at all, an id issued earlier on this board must not be
+        # re-used once retired — the persisted watermark keeps the counter above it.
+        $hwDir2 = Join-Path ([System.IO.Path]::GetTempPath()) ("bb-hum23b-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $hwDir2 | Out-Null
+        $hwBoard2 = Join-Path $hwDir2 "blackboard.md"
+        [System.IO.File]::WriteAllText($hwBoard2, "# board", $hwUtf8)
+        $script:BlackboardPath = $hwBoard2
+        $null = Format-AlignmentIds "- **Agreed**: [AG-1] a`r`n`r`n- **Agreed**: [AG-2] b`r`n`r`n- **Agreed**: [AG-3] c"
+        $hwOut2 = Format-AlignmentIds "- **Agreed**: [AG-1] a`r`n`r`n- **Agreed**: [AG-2] b`r`n`r`n- **Agreed**: retired then new"
+        $script:BlackboardPath = $hwSavedBoard
+        $hwNewId2 = if ($hwOut2 -match '\[AG-(\d+)\] retired then new') { [int]$Matches[1] } else { 0 }
+        if ($hwNewId2 -eq 4) { Add-Pass "HUM23_NO_ID_REUSE_SIDECAR" } else { Add-Fail "HUM23_NO_ID_REUSE_SIDECAR newId=$hwNewId2 out=[$hwOut2]" }
+        Remove-Item -LiteralPath $hwDir -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $hwDir2 -Recurse -Force -ErrorAction SilentlyContinue
 
         $token = "ROUNDTRIP-" + [guid]::NewGuid().ToString("N").Substring(0, 8)
         $txtPrompt.Text = $token
