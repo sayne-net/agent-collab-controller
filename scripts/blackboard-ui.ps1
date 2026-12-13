@@ -1,5 +1,6 @@
-# AI Collab Controller (WPF UI)
-# Version 1.6.24
+﻿# AI Collab Controller (WPF UI)
+# Version 1.6.25
+# 1.6.25: HUM1-HUM5: board role-table seat truth, single suffix-tolerant scratchpad parser with duplicate collapse, hash-checked DiskScriptIsNewer, verified DeepSeek/Hermes paste & clipboard reporting, live phase override when Auto-Step is on, Hermes Agent MSIX profile, and UNC safe.directory / clobber-safe / local-saved / skew-tolerant network board support.
 # 1.6.24: the save compares the board's bytes, not its size and timestamp, immediately before it writes, so an outside write of the same length inside the timestamp granularity still wins.
 # 1.6.23: a save keeps text under a later heading inside a seat pad and re-reads pads from disk before write. Adopt ignore rules include .ai/blackboard.md.*.old.
 # Standalone dual-session controller for multi-agent collaboration with human-in-the-loop steering.
@@ -44,7 +45,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
 [System.Reflection.Assembly]::LoadWithPartialName("System.Windows.Forms") | Out-Null
 
 $script:HeadlessTest = [bool]$HeadlessTest
-$script:AppVersion = "v1.6.24"
+$script:AppVersion = "v1.6.25"
 $script:ShipBranch = "main"
 $script:SuppressConfigSave = $false
 $script:EnabledPhases = @("pitch","discuss","plan","implement","review","test","debrief")
@@ -115,6 +116,7 @@ function Get-ProjectBoardPath {
 }
 
 $script:LeaseTtlSeconds = 120
+$script:LeaseClockSkewSeconds = 30
 
 function Test-NetworkBoardPath {
     param([string]$BoardPath)
@@ -148,7 +150,10 @@ function Get-LeaseAcquiredUtc {
 }
 
 function Test-BoardLeaseStale {
-    param($Lease)
+    param(
+        $Lease,
+        [string]$LeasePath = ""
+    )
     if (-not $Lease -or -not $Lease.acquiredUtc) { return $true }
     try {
         $acquired = Get-LeaseAcquiredUtc $Lease.acquiredUtc
@@ -157,7 +162,16 @@ function Test-BoardLeaseStale {
     }
     $ttl = $script:LeaseTtlSeconds
     if ($Lease.ttlSeconds) { $ttl = [int]$Lease.ttlSeconds }
-    return (([datetime]::UtcNow - $acquired).TotalSeconds -gt $ttl)
+    $skew = if ($null -ne $script:LeaseClockSkewSeconds) { [int]$script:LeaseClockSkewSeconds } else { 30 }
+    $age = ([datetime]::UtcNow - $acquired).TotalSeconds
+    if ($age -le ($ttl + $skew)) { return $false }
+    if ($LeasePath -and (Test-Path -LiteralPath $LeasePath)) {
+        try {
+            $fileAge = ([datetime]::UtcNow - (Get-Item -LiteralPath $LeasePath).LastWriteTimeUtc).TotalSeconds
+            if ($fileAge -le $ttl) { return $false }
+        } catch {}
+    }
+    return $true
 }
 
 function Test-LeaseBlocksWriter {
@@ -284,7 +298,7 @@ function Lock-BoardLease {
             return $false
         }
         if ([string]$existing.holder -eq $who) { return $true }
-        if (-not (Test-BoardLeaseStale $existing)) { return $false }
+        if (-not (Test-BoardLeaseStale $existing -LeasePath $lp)) { return $false }
         Remove-Item -LiteralPath $lp -Force -ErrorAction SilentlyContinue
         try {
             & $claim
@@ -689,13 +703,14 @@ if ($script:LaunchRepoRoot) {
 $script:ProjectName = (Split-Path $script:RepoRoot -Leaf)
 $script:ScriptFilePath = if ($PSCommandPath) { $PSCommandPath } else { Join-Path $PSScriptRoot "blackboard-ui.ps1" }
 $script:LoadedScriptWriteTime = if (Test-Path $script:ScriptFilePath) { (Get-Item $script:ScriptFilePath).LastWriteTime } else { [DateTime]::MinValue }
+$script:LoadedScriptHash = if (Test-Path $script:ScriptFilePath) { try { (Get-FileHash -LiteralPath $script:ScriptFilePath -Algorithm SHA256).Hash } catch { "" } } else { "" }
 $script:DiskScriptIsNewer = $false
 $script:ClosingSignoffsCompleted = $false
 $script:GitHubRepo = $null
 function Get-TargetGitHubRepo {
     if ($script:GitHubRepo) { return $script:GitHubRepo }
     try {
-        $origin = (git -C $script:RepoRoot config --get remote.origin.url 2>$null)
+        $origin = (git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot config --get remote.origin.url 2>$null)
         if ($origin -match 'github\.com[:/]([^/]+/[^/.]+?)(?:\.git)?$') {
             $script:GitHubRepo = $Matches[1]
             return $script:GitHubRepo
@@ -723,8 +738,8 @@ $script:ClientsExamplePath = Join-Path $script:ControllerAiDir "clients.example.
 
 $script:AiDir = Join-Path $script:RepoRoot ".ai"
 $script:HistoryDir = Join-Path $script:AiDir "history"
-$script:SavedDir = Join-Path $script:AiDir "saved"
 $script:BlackboardPath = Join-Path $script:AiDir "blackboard.md"
+$script:SavedDir = if (Test-NetworkBoardPath $script:BlackboardPath) { Join-Path $script:ControllerAiDir "saved" } else { Join-Path $script:AiDir "saved" }
 $script:ExamplePath = Join-Path $script:AiDir "blackboard.example.md"
 
 foreach ($dir in @($script:ControllerAiDir, $script:AiDir, $script:HistoryDir, $script:SavedDir)) {
@@ -756,6 +771,21 @@ public class WinHelper {
         public int Right;
         public int Bottom;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr WindowFromPoint(POINT Point);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+
+    public const uint GA_ROOT = 2;
+    public static string LastError = "";
 
     public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     public const uint MOUSEEVENTF_LEFTUP = 0x0004;
@@ -807,17 +837,27 @@ public class WinHelper {
     }
 
     public static bool ClickLowerComposer(IntPtr hWnd, int yFromBottom, int widthPercent) {
-        if (hWnd == IntPtr.Zero) return false;
+        LastError = "";
+        if (hWnd == IntPtr.Zero) { LastError = "null window handle"; return false; }
         RECT r;
-        if (!GetWindowRect(hWnd, out r)) return false;
+        if (!GetWindowRect(hWnd, out r)) { LastError = "GetWindowRect failed"; return false; }
         int width = r.Right - r.Left;
         int height = r.Bottom - r.Top;
-        if (width < 80 || height < 80) return false;
+        if (width < 80 || height < 80) { LastError = "window too small (" + width + "x" + height + ")"; return false; }
         if (widthPercent < 5) widthPercent = 5;
         if (widthPercent > 95) widthPercent = 95;
         if (yFromBottom < 24) yFromBottom = 24;
         int x = r.Left + (width * widthPercent / 100);
         int y = r.Bottom - yFromBottom;
+        POINT pt;
+        pt.X = x;
+        pt.Y = y;
+        IntPtr hit = WindowFromPoint(pt);
+        IntPtr hitRoot = (hit != IntPtr.Zero) ? GetAncestor(hit, GA_ROOT) : IntPtr.Zero;
+        if (hit != hWnd && hitRoot != hWnd) {
+            LastError = "click point (" + x + "," + y + ") occluded by another window";
+            return false;
+        }
         SetCursorPos(x, y);
         mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
         mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
@@ -1646,7 +1686,8 @@ function Get-ClientConfiguration {
             "VS Code" = [PSCustomObject]@{ process = "Code"; description = "VS Code / GitHub Copilot" }
             "Terminal" = [PSCustomObject]@{ process = "WindowsTerminal"; description = "Windows Terminal (Claude Code, Aider, CLI)" }
             "Codex" = [PSCustomObject]@{ process = "ChatGPT"; description = "OpenAI Codex in the ChatGPT desktop app" }
-            "DeepSeek" = [PSCustomObject]@{ process = "DeepSeek Harness"; description = "DeepSeek V4 Flash (DeepSeek Harness IDE)" }
+            "DeepSeek" = [PSCustomObject]@{ process = "DeepSeek Harness"; composerYFromBottom = 110; composerWidthPercent = 50; description = "DeepSeek V4 Flash (DeepSeek Harness IDE)" }
+            "Hermes" = [PSCustomObject]@{ process = "Hermes Agent"; aumid = "NousResearchInc.HermesAgent_sznbd6dv1j3v4!HermesBundled"; composerYFromBottom = 50; composerWidthPercent = 50; description = "NousResearch Hermes Agent (MSIX desktop app)" }
             "None" = [PSCustomObject]@{ process = ""; description = "Empty seat. Left out of kickoff and the sign-off gate." }
         }
     }
@@ -1668,9 +1709,14 @@ function Get-ClientConfiguration {
                     $obj.profiles | Add-Member -NotePropertyName "Codex" -NotePropertyValue ([PSCustomObject]@{ process = "ChatGPT"; description = "OpenAI Codex in the ChatGPT desktop app" }) -Force
                 }
                 if (-not $obj.profiles.PSObject.Properties['DeepSeek']) {
-                    $obj.profiles | Add-Member -NotePropertyName "DeepSeek" -NotePropertyValue ([PSCustomObject]@{ process = "DeepSeek Harness"; description = "DeepSeek V4 Flash (DeepSeek Harness IDE)" }) -Force
+                    $obj.profiles | Add-Member -NotePropertyName "DeepSeek" -NotePropertyValue ([PSCustomObject]@{ process = "DeepSeek Harness"; composerYFromBottom = 110; composerWidthPercent = 50; description = "DeepSeek V4 Flash (DeepSeek Harness IDE)" }) -Force
                 } elseif (-not $obj.profiles.DeepSeek.process -or $obj.profiles.DeepSeek.process -eq "harness") {
                     $obj.profiles.DeepSeek.process = "DeepSeek Harness"
+                }
+                if (-not $obj.profiles.PSObject.Properties['Hermes']) {
+                    $obj.profiles | Add-Member -NotePropertyName "Hermes" -NotePropertyValue ([PSCustomObject]@{ process = "Hermes Agent"; aumid = "NousResearchInc.HermesAgent_sznbd6dv1j3v4!HermesBundled"; composerYFromBottom = 50; composerWidthPercent = 50; description = "NousResearch Hermes Agent (MSIX desktop app)" }) -Force
+                } elseif (-not $obj.profiles.Hermes.process) {
+                    $obj.profiles.Hermes.process = "Hermes Agent"
                 }
                 if ($obj.profiles.PSObject.Properties['ChatGPT']) {
                     $obj.profiles.PSObject.Properties.Remove('ChatGPT')
@@ -2327,6 +2373,41 @@ function Update-SeatClientLabels {
     }
 }
 
+function Normalize-BoardSeatName {
+    param([string]$Name)
+    $n = ([string]$Name).Trim()
+    if (-not $n) { return "" }
+    switch -Regex ($n) {
+        '^Gemini(?:\s+\(Antigravity\))?$' { return "Antigravity" }
+        '^Agent\s*1$' { return "AI 1" }
+        '^Agent\s*2$' { return "AI 2" }
+        '^ChatGPT$'   { return "Codex" }
+        default       { return $n }
+    }
+}
+
+function Get-BoardSeatsFromFile {
+    param([string]$Path)
+    $result = [PSCustomObject]@{ Seat1 = ""; Seat2 = "" }
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) { return $result }
+    try {
+        $raw = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+        $ms = [regex]::Matches($raw, '(?m)^\|\s*\*\*([^*|\r\n]+?)\*\*\s*\|\s*`([^`|\r\n]+)`\s*\|')
+        $seats = New-Object System.Collections.Generic.List[string]
+        foreach ($m in $ms) {
+            $who = $m.Groups[1].Value.Trim()
+            $role = $m.Groups[2].Value.Trim().ToLowerInvariant()
+            if ($role -eq "lead" -or $who -match '(?i)\(Lead\)$' -or $who -eq "Human") { continue }
+            $norm = Normalize-BoardSeatName $who
+            if ($norm) { [void]$seats.Add($norm) }
+            if ($seats.Count -ge 2) { break }
+        }
+        if ($seats.Count -ge 1) { $result.Seat1 = $seats[0] }
+        if ($seats.Count -ge 2) { $result.Seat2 = $seats[1] }
+    } catch {}
+    return $result
+}
+
 function Populate-SeatClientDropdowns {
     param([switch]$forceFromBoard)
     $script:ClientConfig = Get-ClientConfiguration
@@ -2335,12 +2416,17 @@ function Populate-SeatClientDropdowns {
     }
     $profileNames = @($script:ClientConfig.profiles.PSObject.Properties | ForEach-Object { $_.Name })
     if ($profileNames.Count -eq 0) {
-        $profileNames = @("AI 1", "AI 2", "Cursor", "Antigravity", "Windsurf", "VS Code", "Terminal", "Codex", "DeepSeek", "None")
+        $profileNames = @("AI 1", "AI 2", "Cursor", "Antigravity", "Windsurf", "VS Code", "Terminal", "Codex", "DeepSeek", "Hermes", "None")
     }
 
     $boardSeat1 = $null
     $boardSeat2 = $null
     if ($script:BlackboardPath) {
+        # The board's own role table is authoritative over cached workspaces/boardSeats.
+        $fileSeats = Get-BoardSeatsFromFile -Path $script:BlackboardPath
+        $tableSeat1 = if ($fileSeats.Seat1 -and ($profileNames -contains $fileSeats.Seat1)) { $fileSeats.Seat1 } else { $null }
+        $tableSeat2 = if ($fileSeats.Seat2 -and ($profileNames -contains $fileSeats.Seat2)) { $fileSeats.Seat2 } else { $null }
+
         $resolvedActive = Get-ResolvedFilesystemPath $script:BlackboardPath
         $wsSeat = $null
         if ($resolvedActive -and $script:ClientConfig.workspaces) {
@@ -2352,6 +2438,21 @@ function Populate-SeatClientDropdowns {
         } elseif ($resolvedActive -and $script:ClientConfig.boardSeats -and $script:ClientConfig.boardSeats.$resolvedActive) {
             $boardSeat1 = [string]$script:ClientConfig.boardSeats.$resolvedActive.seat1
             $boardSeat2 = [string]$script:ClientConfig.boardSeats.$resolvedActive.seat2
+        }
+
+        if ($tableSeat1) { $boardSeat1 = $tableSeat1 }
+        if ($tableSeat2) { $boardSeat2 = $tableSeat2 }
+
+        if ($resolvedActive -and ($tableSeat1 -or $tableSeat2)) {
+            $corr1 = if ($tableSeat1) { $tableSeat1 } else { [string]$boardSeat1 }
+            $corr2 = if ($tableSeat2) { $tableSeat2 } else { [string]$boardSeat2 }
+            if ($wsSeat) {
+                if ($corr1) { $wsSeat.seat1 = $corr1 }
+                if ($corr2) { $wsSeat.seat2 = $corr2 }
+            }
+            if ($script:ClientConfig.boardSeats) {
+                $script:ClientConfig.boardSeats | Add-Member -NotePropertyName $resolvedActive -NotePropertyValue ([PSCustomObject]@{ seat1 = $corr1; seat2 = $corr2 }) -Force
+            }
         }
     }
 
@@ -2488,7 +2589,8 @@ function Set-ActiveBlackboardPath {
         }
         $script:ProjectName = Split-Path $script:RepoRoot -Leaf
         $script:HistoryDir = Join-Path $script:AiDir "history"
-        $script:SavedDir = Join-Path $script:AiDir "saved"
+        # HUM5: keep .ai/saved controller-local for network boards so snapshots do not bloat the SMB share.
+        $script:SavedDir = if (Test-NetworkBoardPath $script:BlackboardPath) { Join-Path $script:ControllerAiDir "saved" } else { Join-Path $script:AiDir "saved" }
         $script:ExamplePath = Join-Path $script:AiDir "blackboard.example.md"
         $script:GitHubRepo = $null
         Save-LastOpenedRepo -repoPath $script:RepoRoot
@@ -2500,8 +2602,8 @@ function Set-ActiveBlackboardPath {
             }
         }
 
-        Save-ClientConfiguration
         Populate-SeatClientDropdowns -forceFromBoard
+        Save-ClientConfiguration
         Populate-RecentBoardsDropdown
 
         if ($txtBoardPath) {
@@ -2514,6 +2616,8 @@ function Set-ActiveBlackboardPath {
         $script:LastReadBlackboardText = ""
         $script:AlignmentBaselineSet = $false
         $script:LastLoadedAlignment = ""
+        $script:ObjectiveBaselineSet = $false
+        $script:LastLoadedObjective = ""
         $script:LastCursorPad = $null
         $script:LastGeminiPad = $null
         $script:ActiveTurnOverride = $null
@@ -2543,6 +2647,8 @@ function Reload-ActiveBlackboard {
     $script:LastReadBlackboardText = ""
     $script:AlignmentBaselineSet = $false
     $script:LastLoadedAlignment = ""
+    $script:ObjectiveBaselineSet = $false
+    $script:LastLoadedObjective = ""
     $script:LastCursorPad = $null
     $script:LastGeminiPad = $null
     $script:ActiveTurnOverride = $null
@@ -2612,9 +2718,9 @@ if ($chkAudioCue) {
 }
 
 function Update-PhaseSelectionLock {
+    # HUM3: Keep manual phase selection enabled even when Auto Step is active.
     if ($cbPhase) {
-        $locked = (Get-AutoStepMode) -ne "Off"
-        $cbPhase.IsEnabled = -not $locked
+        $cbPhase.IsEnabled = $true
     }
 }
 
@@ -2631,7 +2737,7 @@ if ($cbAutoStepMode) {
         Save-ClientConfiguration
         $mode = Get-AutoStepMode
         if ($mode -ne "Off") {
-            $txtStatus.Text = "Auto step $mode. Gated sign-offs advance one enabled phase badge. Manual phase selection is off."
+            $txtStatus.Text = "Auto step $mode. Gated sign-offs advance one enabled phase badge. Manual phase override stays available."
             Update-PhaseSelectionLock
             Check-PhaseAutoAdvance
         } else {
@@ -3127,25 +3233,25 @@ function Add-WorktreePngPreview {
 function Update-ReviewDiffViewer {
     if (-not $script:DiffViewerWindow -or -not $script:DiffViewerWindow.IsVisible) { return }
     try {
-        $targetUpstream = (git -C $script:RepoRoot rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null)
+        $targetUpstream = (git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null)
         if (-not $targetUpstream) {
-            if (git -C $script:RepoRoot rev-parse --verify origin/main 2>$null) {
+            if (git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot rev-parse --verify origin/main 2>$null) {
                 $targetUpstream = "origin/main"
-            } elseif (git -C $script:RepoRoot rev-parse --verify origin/master 2>$null) {
+            } elseif (git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot rev-parse --verify origin/master 2>$null) {
                 $targetUpstream = "origin/master"
             }
         }
 
         $commitsAhead = if ($targetUpstream) {
-            @(git -C $script:RepoRoot log --oneline "$targetUpstream..HEAD" 2>$null)
+            @(git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot log --oneline "$targetUpstream..HEAD" 2>$null)
         } else { @() }
 
         $branchDiff = if ($targetUpstream -and $commitsAhead.Count -gt 0) {
-            @(git -C $script:RepoRoot diff "$targetUpstream..HEAD" 2>$null)
+            @(git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot diff "$targetUpstream..HEAD" 2>$null)
         } else { @() }
 
-        $diffRaw = @(git -C $script:RepoRoot diff HEAD 2>$null)
-        $statusRaw = @(git -C $script:RepoRoot status --short 2>$null)
+        $diffRaw = @(git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot diff HEAD 2>$null)
+        $statusRaw = @(git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot status --short 2>$null)
         
         $doc = New-Object System.Windows.Documents.FlowDocument
         $doc.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#11111B")
@@ -3364,17 +3470,17 @@ function Show-ReviewDiffViewer {
     $btnCopy.add_Click({
         try {
             $diffText = [System.Collections.Generic.List[string]]::new()
-            $targetUpstream = (git -C $script:RepoRoot rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null)
+            $targetUpstream = (git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null)
             if (-not $targetUpstream) {
-                if (git -C $script:RepoRoot rev-parse --verify origin/main 2>$null) { $targetUpstream = "origin/main" }
+                if (git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot rev-parse --verify origin/main 2>$null) { $targetUpstream = "origin/main" }
             }
             if ($targetUpstream) {
-                $commits = @(git -C $script:RepoRoot log --oneline "$targetUpstream..HEAD" 2>$null)
+                $commits = @(git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot log --oneline "$targetUpstream..HEAD" 2>$null)
                 if ($commits.Count -gt 0) {
                     [void]$diffText.Add("=== COMMITS ON BRANCH (Ahead of $($targetUpstream): $($commits.Count)) ===")
                     foreach ($c in $commits) { [void]$diffText.Add("  • $c") }
                     [void]$diffText.Add("")
-                    $bDiff = @(git -C $script:RepoRoot diff "$targetUpstream..HEAD" 2>$null)
+                    $bDiff = @(git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot diff "$targetUpstream..HEAD" 2>$null)
                     if ($bDiff.Count -gt 0) {
                         [void]$diffText.Add("=== COMMITTED DIFF ($targetUpstream..HEAD) ===")
                         [void]$diffText.AddRange($bDiff)
@@ -3382,13 +3488,13 @@ function Show-ReviewDiffViewer {
                     }
                 }
             }
-            $raw = @(git -C $script:RepoRoot diff HEAD 2>$null)
+            $raw = @(git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot diff HEAD 2>$null)
             if ($raw.Count -gt 0) {
                 [void]$diffText.Add("=== UNCOMMITTED DIFF (Working Tree vs HEAD) ===")
                 [void]$diffText.AddRange($raw)
                 [void]$diffText.Add("")
             }
-            $statusRaw = @(git -C $script:RepoRoot status --short 2>$null)
+            $statusRaw = @(git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot status --short 2>$null)
             $untrackedEntries = @($statusRaw | Where-Object { $_.StartsWith("??") })
             if ($untrackedEntries.Count -gt 0) {
                 [void]$diffText.Add("=== UNTRACKED FILES ===")
@@ -4102,8 +4208,8 @@ function Check-PhaseAutoAdvance {
         $s2 = Get-Seat2Client
         $s1Esc = [regex]::Escape($s1)
         $s2Esc = [regex]::Escape($s2)
-        $cPad = Get-LastMarkdownBody $raw "(?:###|##)\s+(?:$s1Esc|Cursor|Agent\s*1)(?:\s+Scratchpad)?"
-        $gPad = Get-LastMarkdownBody $raw "(?:###|##)\s+(?:$s2Esc|Gemini(?:\s+\(Antigravity\))?|Agent\s*2)(?:\s+Scratchpad)?"
+        $cPad = Get-SeatScratchpadFromRaw -Raw $raw -SeatName $s1 -OtherSeatName $s2 -Slot 1
+        $gPad = Get-SeatScratchpadFromRaw -Raw $raw -SeatName $s2 -OtherSeatName $s1 -Slot 2
         $script:CursorPadAtPhaseChange = if ($cPad) { ($cPad -replace '\r\n', "`n" -replace '\r', "`n").Trim() } else { "" }
         $script:GeminiPadAtPhaseChange = if ($gPad) { ($gPad -replace '\r\n', "`n" -replace '\r', "`n").Trim() } else { "" }
         Save-SignoffBaseline
@@ -4379,7 +4485,7 @@ function Record-RunCompletion {
     if ($implSeat -and $implSeat -ne "None") {
         Add-SeatStat -seat $implSeat -field "runs"
         try {
-            $num = @(git -C $script:RepoRoot diff --numstat HEAD 2>$null)
+            $num = @(git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot diff --numstat HEAD 2>$null)
             $added = 0; $removed = 0
             foreach ($row in $num) {
                 if ($row -match '^(\d+)\s+(\d+)\s+') { $added += [int]$Matches[1]; $removed += [int]$Matches[2] }
@@ -4426,8 +4532,8 @@ function Clear-SignoffBoxesForPhaseChange {
             $s2 = Get-Seat2Client
             $s1Esc = [regex]::Escape($s1)
             $s2Esc = [regex]::Escape($s2)
-            $cPad = Get-LastMarkdownBody $raw "(?:###|##)\s+(?:$s1Esc|Cursor|Agent\s*1)(?:\s+Scratchpad)?"
-            $gPad = Get-LastMarkdownBody $raw "(?:###|##)\s+(?:$s2Esc|Gemini(?:\s+\(Antigravity\))?|Agent\s*2)(?:\s+Scratchpad)?"
+            $cPad = Get-SeatScratchpadFromRaw -Raw $raw -SeatName $s1 -OtherSeatName $s2 -Slot 1
+            $gPad = Get-SeatScratchpadFromRaw -Raw $raw -SeatName $s2 -OtherSeatName $s1 -Slot 2
             $script:CursorPadAtPhaseChange = if ($cPad) { ($cPad -replace '\r\n', "`n" -replace '\r', "`n").Trim() } else { "" }
             $script:GeminiPadAtPhaseChange = if ($gPad) { ($gPad -replace '\r\n', "`n" -replace '\r', "`n").Trim() } else { "" }
             Save-SignoffBaseline
@@ -4441,22 +4547,33 @@ function Clear-SignoffBoxesForPhaseChange {
 }
 
 $cbPhase.add_SelectionChanged({
+    $isManualOverride = (-not $script:SuppressPhaseAutoAdvance) -and (-not $script:SuppressFormDirty)
+    $autoOn = (Get-AutoStepMode) -ne "Off"
     if (-not $script:SuppressPresetSync) {
         Sync-PresetFromPhase (Get-PhaseString)
     }
-    if (-not $script:SuppressRoleDefault -and (Get-AutoStepMode) -eq "Off") {
+    if (-not $script:SuppressRoleDefault) {
         if ((Get-PhaseString) -eq "ready") {
             Record-RunCompletion
         }
         Set-RolesForPhase (Get-PhaseString)
     }
-    if (-not $script:SuppressAutoAdvanceLatchReset) {
+    if ($isManualOverride -and $autoOn) {
+        # HUM3: Manual phase override while Auto Step is on latches auto-advance so it cannot bounce back.
+        $script:PhaseAdvanceGateLatched = $true
+        $script:PhaseAdvanceUncheckObserved = $false
+    } elseif (-not $script:SuppressAutoAdvanceLatchReset) {
         $script:PhaseAdvanceGateLatched = $false
         $script:PhaseAdvanceUncheckObserved = $false
     }
     Ensure-PitchSeatsAdvise
-    if (-not $script:SuppressPhaseAutoAdvance -and -not $script:SuppressFormDirty) {
+    if ($isManualOverride) {
         Clear-SignoffBoxesForPhaseChange
+        if ($autoOn) {
+            $script:PhaseAdvanceGateLatched = $true
+            $script:PhaseAdvanceUncheckObserved = $false
+            if ($txtStatus) { $txtStatus.Text = "Manual phase override to '$(Get-PhaseString)' (Auto Step latched; sign-offs cleared, phase roles applied)." }
+        }
     }
     Mark-FormDirty
 })
@@ -4606,7 +4723,7 @@ function Test-CloseProjectAllowedPath {
 }
 
 function Get-CloseProjectGitAudit {
-    $raw = @(git -C $script:RepoRoot status --porcelain -uall 2>$null)
+    $raw = @(git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot status --porcelain -uall 2>$null)
     $tracked = [System.Collections.Generic.List[string]]::new()
     $untracked = [System.Collections.Generic.List[string]]::new()
     $allowed = [System.Collections.Generic.List[string]]::new()
@@ -4634,9 +4751,9 @@ function Get-CloseProjectGitAudit {
 function Update-GitStatusSummary {
     if (-not $txtGitStatusSummary) { return }
     try {
-        $branch = (git -C $script:RepoRoot branch --show-current 2>$null)
+        $branch = (git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot branch --show-current 2>$null)
         if (-not $branch) { $branch = "detached" }
-        $rawStatus = @(git -C $script:RepoRoot status --porcelain -uall 2>$null)
+        $rawStatus = @(git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot status --porcelain -uall 2>$null)
         $dirty = @($rawStatus | Where-Object { $_ -and $_.Trim() -and ($_ -notmatch '(?i)(^|/)\.ai/') })
         if ($dirty.Count -gt 0) {
             $txtGitStatusSummary.Text = "Git: $branch ($($dirty.Count) changed)"
@@ -4688,7 +4805,7 @@ function Invoke-CloseProjectGitShip {
         }
         if ($doCommit) {
             foreach ($p in $audit.Allowed) {
-                git -C $script:RepoRoot add -- $p
+                git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot add -- $p
             }
             $issueHint = $txtIssueNum.Text.Trim()
             $msg = if ($issueHint -and $issueHint -ne "none") {
@@ -4696,7 +4813,7 @@ function Invoke-CloseProjectGitShip {
             } else {
                 "docs: ship on Close Project"
             }
-            git -C $script:RepoRoot commit -m $msg
+            git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot commit -m $msg
             if ($LASTEXITCODE -ne 0) {
                 $txtStatus.Text = "Warning: git commit on Close Project failed (exit $LASTEXITCODE)."
             }
@@ -4710,9 +4827,9 @@ function Invoke-CloseProjectGitShip {
         return
     }
     if (-not $promptConfirm) { return }
-    git -C $script:RepoRoot fetch origin $script:ShipBranch 2>$null | Out-Null
-    $aheadStr = (git -C $script:RepoRoot rev-list --count "origin/$($script:ShipBranch)..HEAD" 2>$null)
-    $behindStr = (git -C $script:RepoRoot rev-list --count "HEAD..origin/$($script:ShipBranch)" 2>$null)
+    git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot fetch origin $script:ShipBranch 2>$null | Out-Null
+    $aheadStr = (git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot rev-list --count "origin/$($script:ShipBranch)..HEAD" 2>$null)
+    $behindStr = (git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot rev-list --count "HEAD..origin/$($script:ShipBranch)" 2>$null)
     $aheadCount = 0
     $behindCount = 0
     if ($aheadStr -match '^\d+$') { $aheadCount = [int]$aheadStr }
@@ -4721,7 +4838,7 @@ function Invoke-CloseProjectGitShip {
     if ($behindCount -gt 0) {
         # Pre-flight conflict dry run using modern git merge-tree --write-tree
         $hasConflicts = $false
-        $mergeTreeOut = @(git -C $script:RepoRoot merge-tree --write-tree HEAD origin/main 2>&1)
+        $mergeTreeOut = @(git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot merge-tree --write-tree HEAD origin/main 2>&1)
         if ($LASTEXITCODE -ne 0 -or ($mergeTreeOut -match 'CONFLICT|conflicts')) {
             $hasConflicts = $true
         }
@@ -4736,7 +4853,7 @@ function Invoke-CloseProjectGitShip {
         $pushPrompt = [System.Windows.MessageBox]::Show("Pre-flight dry-run PASSED: Clean fast-forward verified (0 behind, $aheadCount ahead).`n`nPush to origin/$script:ShipBranch now?", "Upload to GitHub (Pre-flight Passed)", [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Question)
         if ($pushPrompt -eq [System.Windows.MessageBoxResult]::Yes) {
             $txtStatus.Text = "Pushing to origin/$script:ShipBranch..."
-            git -C $script:RepoRoot push origin $script:ShipBranch
+            git -c "safe.directory=$($script:RepoRoot -replace '\\', '/')" -C $script:RepoRoot push origin $script:ShipBranch
             if ($LASTEXITCODE -eq 0) {
                 $txtStatus.Text = "Pushed to origin/$script:ShipBranch."
             } else {
@@ -5066,8 +5183,41 @@ function Get-LastMarkdownBody {
     return $ms[$ms.Count - 1].Groups[1].Value.Trim()
 }
 
-# A seat pad runs until the next participant heading. A later ### line inside the pad
-# is that seat's own note. Stopping at every ### dropped those notes on the next save.
+function Get-SeatScratchpadPatterns {
+    param(
+        [string]$SeatName,
+        [string]$OtherSeatName = "",
+        [int]$Slot = 1
+    )
+    $patterns = New-Object System.Collections.Generic.List[string]
+    $seatClean = ([string]$SeatName).Trim()
+    $otherClean = ([string]$OtherSeatName).Trim()
+    if ($seatClean) {
+        [void]$patterns.Add(([regex]::Escape($seatClean)) + '\s+Scratchpad')
+    }
+    if ($Slot -eq 1) {
+        foreach ($legacy in @('Agent\s*1\s+Scratchpad', 'AI\s*1\s+Scratchpad')) {
+            [void]$patterns.Add($legacy)
+        }
+        if ($seatClean -eq 'Antigravity' -and $otherClean -ne 'Gemini') {
+            [void]$patterns.Add('Gemini(?:\s+\(Antigravity\))?\s+Scratchpad')
+        }
+    } else {
+        foreach ($legacy in @('Agent\s*2\s+Scratchpad', 'AI\s*2\s+Scratchpad')) {
+            [void]$patterns.Add($legacy)
+        }
+        # Only match Gemini legacy alias on Seat 2 when Seat 2 is Antigravity/Gemini and Seat 1 is not Antigravity.
+        if (($seatClean -eq 'Antigravity' -or $seatClean -eq 'Gemini') -and $otherClean -ne 'Antigravity') {
+            [void]$patterns.Add('Gemini(?:\s+\(Antigravity\))?\s+Scratchpad')
+        }
+    }
+    return @($patterns)
+}
+
+# One canonical seat scratchpad parser for display, sign-off, baseline, and save.
+# Tolerates decorated headings (e.g. "### DeepSeek Scratchpad — discuss turn 2"),
+# stops at any participant heading (including duplicate same-seat headings),
+# and collapses duplicate headings / drops stubs instead of absorbing them.
 function Get-SeatScratchpadBody {
     param(
         [string]$Raw,
@@ -5075,31 +5225,60 @@ function Get-SeatScratchpadBody {
     )
     if ([string]::IsNullOrEmpty($Raw) -or -not $HeadingPattern) { return "" }
     $lines = @($Raw -split '\r?\n')
-    $start = -1
-    for ($i = 0; $i -lt $lines.Count; $i++) {
+    $isSeatMatch = {
+        param([string]$Line)
         foreach ($p in $HeadingPattern) {
-            if ($lines[$i] -match ('^(?:###|##)\s+' + $p + '\s*$')) {
-                $start = $i
-                break
+            if ($Line -match ('^(?:###|##)\s+' + $p + '(?:\s*(?:[—–-].*)?)?\s*$')) { return $true }
+        }
+        return $false
+    }
+    $isAnyParticipantHeading = {
+        param([string]$Line)
+        if ($Line -match '^## [^#]') { return $true }
+        if ($Line -match '^(?:###|##)\s+.+\s+Scratchpad(?:\s*(?:[—–-].*)?)?\s*$') { return $true }
+        if ($Line -match '^(?:###|##)\s+(?:Human(?:\s+\(Lead\))?|.+\s+\(Lead\))(?:\s*(?:[—–-].*)?)?\s*$') { return $true }
+        return $false
+    }
+
+    $blocks = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    $i = 0
+    while ($i -lt $lines.Count) {
+        if (& $isSeatMatch $lines[$i]) {
+            $j = $i + 1
+            while ($j -lt $lines.Count) {
+                if (& $isAnyParticipantHeading $lines[$j]) { break }
+                $j++
             }
+            if ($j -gt ($i + 1)) {
+                $body = (($lines[($i + 1)..($j - 1)] -join "`n").Trim())
+                if ($body -and $seen.Add($body)) {
+                    [void]$blocks.Add($body)
+                }
+            }
+            $i = $j
+            continue
         }
-        if ($start -ge 0) { break }
+        $i++
     }
-    if ($start -lt 0) { return "" }
-    $end = $lines.Count
-    for ($j = $start + 1; $j -lt $lines.Count; $j++) {
-        $line = $lines[$j]
-        if ($line -match '^## [^#]') { $end = $j; break }
-        $same = $false
-        foreach ($p in $HeadingPattern) {
-            if ($line -match ('^(?:###|##)\s+' + $p + '\s*$')) { $same = $true; break }
-        }
-        if ($same) { continue }
-        if ($line -match '^(?:###|##)\s+.+\s+Scratchpad\s*$') { $end = $j; break }
-        if ($line -match '^(?:###|##)\s+(?:Human(?:\s+\(Lead\))?|.+\s+\(Lead\))\s*$') { $end = $j; break }
+    if ($blocks.Count -eq 0) { return "" }
+    $realBlocks = @($blocks | Where-Object { $_ -notmatch '(?i)^-\s*\([^)\r\n]*(?:updates?|scratchpad)[^)\r\n]*\)\s*$' })
+    if ($realBlocks.Count -gt 0) {
+        return ($realBlocks -join "`n`n")
     }
-    if ($end -le ($start + 1)) { return "" }
-    return (($lines[($start + 1)..($end - 1)] -join "`n").Trim())
+    return $blocks[0]
+}
+
+function Get-SeatScratchpadFromRaw {
+    param(
+        [string]$Raw,
+        [string]$SeatName,
+        [string]$OtherSeatName = "",
+        [int]$Slot = 1
+    )
+    if ([string]::IsNullOrEmpty($Raw)) { return "" }
+    $pats = Get-SeatScratchpadPatterns -SeatName $SeatName -OtherSeatName $OtherSeatName -Slot $Slot
+    return (Get-SeatScratchpadBody -Raw $Raw -HeadingPattern $pats)
 }
 
 function Read-SaveScratchpads {
@@ -5115,12 +5294,8 @@ function Read-SaveScratchpads {
         return @{ Cursor = $cursor; Gemini = $gemini }
     }
     $raw = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
-    $s1Esc = [regex]::Escape($Seat1)
-    $s2Esc = [regex]::Escape($Seat2)
-    $cPat = @("$s1Esc\s+Scratchpad", 'Cursor\s+Scratchpad', 'Agent\s*1\s+Scratchpad', '(?:Windsurf|VS\s*Code|Terminal)\s+Scratchpad')
-    $gPat = @("$s2Esc\s+Scratchpad", 'Gemini(?:\s+\(Antigravity\))?\s+Scratchpad', 'Antigravity\s+Scratchpad', 'Agent\s*2\s+Scratchpad')
-    $cPad = Get-SeatScratchpadBody -Raw $raw -HeadingPattern $cPat
-    $gPad = Get-SeatScratchpadBody -Raw $raw -HeadingPattern $gPat
+    $cPad = Get-SeatScratchpadFromRaw -Raw $raw -SeatName $Seat1 -OtherSeatName $Seat2 -Slot 1
+    $gPad = Get-SeatScratchpadFromRaw -Raw $raw -SeatName $Seat2 -OtherSeatName $Seat1 -Slot 2
     if ($cPad) { $cursor = $cPad }
     if ($gPad) { $gemini = $gPad }
     $item = Get-Item -LiteralPath $Path
@@ -5288,7 +5463,7 @@ function Sync-SignoffCheckboxes {
     $cWho = $s1Esc + '|Cursor|Agent\s*1'
     $cCleared = $raw -match ('(?m)\|\s*\*\*(?:' + $cWho + ')\*\*\s*\|\s*`[^`]*`\s*\|\s*Active\s*\|\s*\[\s\]')
     $cTable = ($raw -match ('(?m)\|\s*\*\*(?:' + $cWho + ')\*\*\s*\|\s*`[^`]*`\s*\|\s*Active\s*\|\s*\[x\]'))
-    $cPad = Get-LastMarkdownBody $raw "(?:###|##)\s+(?:$s1Esc|Cursor|Agent\s*1)(?:\s+Scratchpad)?"
+    $cPad = Get-SeatScratchpadFromRaw -Raw $raw -SeatName $s1 -OtherSeatName $s2 -Slot 1
     $cPadSign = Test-LatestBulletSignedOff $cPad
     $cPadNorm = if ($cPad) { ($cPad -replace '\r\n', "`n" -replace '\r', "`n").Trim() } else { "" }
     $cHasBaseline = $null -ne $script:CursorPadAtPhaseChange
@@ -5321,7 +5496,7 @@ function Sync-SignoffCheckboxes {
     $gWho = $s2Esc + '|Gemini(?:\s+\(Antigravity\))?|Agent\s*2'
     $gCleared = $raw -match ('(?m)\|\s*\*\*(?:' + $gWho + ')\*\*\s*\|\s*`[^`]*`\s*\|\s*Active\s*\|\s*\[\s\]')
     $gTable = ($raw -match ('(?m)\|\s*\*\*(?:' + $gWho + ')\*\*\s*\|\s*`[^`]*`\s*\|\s*Active\s*\|\s*\[x\]'))
-    $gPad = Get-LastMarkdownBody $raw "(?:###|##)\s+(?:$s2Esc|Gemini(?:\s+\(Antigravity\))?|Agent\s*2)(?:\s+Scratchpad)?"
+    $gPad = Get-SeatScratchpadFromRaw -Raw $raw -SeatName $s2 -OtherSeatName $s1 -Slot 2
     $gPadSign = Test-LatestBulletSignedOff $gPad
     $gPadNorm = if ($gPad) { ($gPad -replace '\r\n', "`n" -replace '\r', "`n").Trim() } else { "" }
     $gHasBaseline = $null -ne $script:GeminiPadAtPhaseChange
@@ -5740,6 +5915,31 @@ function Get-AlignmentBodyFromRaw {
     return (Format-AlignmentIds (Remove-DanglingSeparators (Get-LastMarkdownBody $Raw '##\s+Alignment\s*&\s*Agreed Decisions'))).Trim()
 }
 
+function Get-ObjectiveBodyFromRaw {
+    param([string]$Raw)
+    if ([string]::IsNullOrEmpty($Raw)) { return "" }
+    return (Remove-DanglingSeparators (Get-LastMarkdownBody $Raw '##\s+Current Objective\s*&\s*Prompt')).Trim()
+}
+
+function Resolve-ObjectiveSaveText {
+    param([string]$Textbox, [string]$DiskRaw)
+    $box = (Remove-DanglingSeparators $Textbox).Trim()
+    if (-not $script:ObjectiveBaselineSet) {
+        return [pscustomobject]@{ Text = $box; Source = "box" }
+    }
+    $disk = Get-ObjectiveBodyFromRaw $DiskRaw
+    $last = if ($null -ne $script:LastLoadedObjective) { ([string]$script:LastLoadedObjective).Trim() } else { "" }
+    $diskChanged = ($disk -ne $last)
+    $boxChanged = ($box -ne $last)
+    if ($diskChanged -and -not $boxChanged) {
+        return [pscustomobject]@{ Text = $disk; Source = "disk" }
+    }
+    if ($diskChanged -and $boxChanged) {
+        return [pscustomobject]@{ Text = $box; Source = "conflict" }
+    }
+    return [pscustomobject]@{ Text = $box; Source = "box" }
+}
+
 function Resolve-AlignmentSaveText {
     param([string]$Textbox, [string]$DiskRaw)
     $box = (Format-AlignmentIds (Remove-DanglingSeparators $Textbox)).Trim()
@@ -5821,6 +6021,16 @@ function Save-BlackboardContent {
     $diskForAlign = ""
     if ($customPath -and (Test-Path -LiteralPath $customPath)) {
         try { $diskForAlign = [System.IO.File]::ReadAllText($customPath, [System.Text.Encoding]::UTF8) } catch { $diskForAlign = "" }
+    }
+    $objDecision = Resolve-ObjectiveSaveText -Textbox $objectiveBody -DiskRaw $diskForAlign
+    if ($objDecision.Source -eq "conflict") {
+        if ($txtStatus) { $txtStatus.Text = "Save skipped: Objective changed on disk and in the box." }
+        return
+    }
+    $objectiveBody = $objDecision.Text
+    if ($objDecision.Source -eq "disk" -and $txtPrompt) {
+        $script:SuppressFormDirty = $true
+        try { $txtPrompt.Text = $objectiveBody } finally { $script:SuppressFormDirty = $false }
     }
     $alignDecision = Resolve-AlignmentSaveText -Textbox $(if ($txtAlignment) { $txtAlignment.Text } else { "" }) -DiskRaw $diskForAlign
     if ($alignDecision.Source -eq "conflict") {
@@ -5914,10 +6124,22 @@ function Save-BlackboardContent {
         return
     }
     if (-not $clearScratchpads -and (Test-Path -LiteralPath $padPath)) {
-        # Byte compare, not stat compare: an outside writer that changes the board
-        # between the last read and this point must win, not be overwritten.
+        # Whole-file byte compare: an outside writer that changes pads, Objective, or Alignment
+        # between the last read and this point must win (or abort on conflict), not be overwritten.
         $diskNow = [System.IO.File]::ReadAllText($padPath, [System.Text.Encoding]::UTF8)
         if ($diskNow -ne $padReadRaw) {
+            $objLate = Resolve-ObjectiveSaveText -Textbox $objectiveBody -DiskRaw $diskNow
+            if ($objLate.Source -eq "conflict") {
+                if ($txtStatus) { $txtStatus.Text = "Save skipped: Objective changed on disk during save." }
+                return
+            }
+            $objectiveBody = $objLate.Text
+            $alignLate = Resolve-AlignmentSaveText -Textbox $alignBody -DiskRaw $diskNow
+            if ($alignLate.Source -eq "conflict") {
+                if ($txtStatus) { $txtStatus.Text = "Save skipped: Alignment changed on disk during save." }
+                return
+            }
+            $alignBody = $alignLate.Text
             $pads = Read-SaveScratchpads -Path $padPath -Seat1 $s1 -Seat2 $s2 -Clear $false
             $cursorScratchpad = $pads.Cursor
             $geminiScratchpad = $pads.Gemini
@@ -5930,6 +6152,8 @@ function Save-BlackboardContent {
     $script:LastReadBlackboardText = $content
     $script:LastLoadedAlignment = $alignBody
     $script:AlignmentBaselineSet = $true
+    $script:LastLoadedObjective = $objectiveBody.Trim()
+    $script:ObjectiveBaselineSet = $true
     $txtLastSaved.Text = "Last write: " + (Get-Date -Format "HH:mm:ss")
     $txtStatus.Text = "Saved blackboard to: " + $customPath
     Update-BlackboardViewer
@@ -5962,21 +6186,60 @@ function Auto-ArchiveSnapshot {
     }
 }
 
+$script:LastPasteStatus = ""
+
 function Safe-SetClipboard([string]$text) {
-    if ([string]::IsNullOrWhiteSpace($text)) { return }
-    try {
-        [System.Windows.Forms.Clipboard]::SetText($text)
-    } catch {
-        try {
-            [System.Windows.Clipboard]::SetText($text)
-        } catch {}
+    if ([string]::IsNullOrWhiteSpace($text)) {
+        $script:LastPasteStatus = "clipboard text empty"
+        return $false
     }
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        try {
+            [System.Windows.Forms.Clipboard]::SetText($text)
+            $script:LastPasteStatus = "ok"
+            return $true
+        } catch {
+            try {
+                [System.Windows.Clipboard]::SetText($text)
+                $script:LastPasteStatus = "ok"
+                return $true
+            } catch {
+                Start-Sleep -Milliseconds 40
+            }
+        }
+    }
+    $script:LastPasteStatus = "clipboard copy failed"
+    return $false
 }
 
 function Safe-SendKeys([string]$keys) {
     try {
         [System.Windows.Forms.SendKeys]::SendWait($keys)
-    } catch {}
+        return $true
+    } catch {
+        $script:LastPasteStatus = "SendKeys failed: $($_.Exception.Message)"
+        return $false
+    }
+}
+
+function Get-ClientComposerGeometry {
+    param(
+        [string]$ClientName,
+        [int]$DefaultYFromBottom = 110,
+        [int]$DefaultWidthPercent = 50
+    )
+    $y = $DefaultYFromBottom
+    $xPct = $DefaultWidthPercent
+    if ($script:ClientConfig -and $script:ClientConfig.profiles -and $script:ClientConfig.profiles.PSObject.Properties[$ClientName]) {
+        $prof = $script:ClientConfig.profiles.$ClientName
+        if ($prof.PSObject.Properties['composerYFromBottom'] -and [int]$prof.composerYFromBottom -ge 24) {
+            $y = [int]$prof.composerYFromBottom
+        }
+        if ($prof.PSObject.Properties['composerWidthPercent'] -and [int]$prof.composerWidthPercent -ge 5) {
+            $xPct = [int]$prof.composerWidthPercent
+        }
+    }
+    return [PSCustomObject]@{ YFromBottom = $y; WidthPercent = $xPct }
 }
 
 function Send-AgentChatPaste {
@@ -5984,6 +6247,7 @@ function Send-AgentChatPaste {
         [string]$clientName,
         [bool]$newChat = $false
     )
+    $script:LastPasteStatus = ""
     
     $procName = ""
     if ($script:ClientConfig -and $script:ClientConfig.profiles) {
@@ -6000,13 +6264,16 @@ function Send-AgentChatPaste {
         elseif ($clientName -eq "Terminal") { $procName = "WindowsTerminal" }
         elseif ($clientName -eq "Codex" -or $clientName -eq "ChatGPT") { $procName = "ChatGPT" }
         elseif ($clientName -eq "DeepSeek") { $procName = "DeepSeek Harness" }
+        elseif ($clientName -eq "Hermes") { $procName = "Hermes Agent" }
     }
     
     if ([string]::IsNullOrWhiteSpace($procName)) {
+        $script:LastPasteStatus = "no process configured for $clientName"
         return $false
     }
     
     if (-not [WinHelper]::FocusProcess($procName)) {
+        $script:LastPasteStatus = "window not found ($procName)"
         return $false
     }
     
@@ -6014,82 +6281,102 @@ function Send-AgentChatPaste {
     
     switch ($clientName) {
         "Cursor" {
-            Safe-SendKeys "{ESC}"
+            [void](Safe-SendKeys "{ESC}")
             Start-Sleep -Milliseconds 80
             if ($newChat) {
-                Safe-SendKeys "^+p"
+                [void](Safe-SendKeys "^+p")
                 Start-Sleep -Milliseconds 400
-                Safe-SendKeys "Chat: New Chat"
+                [void](Safe-SendKeys "Chat: New Chat")
                 Start-Sleep -Milliseconds 220
-                Safe-SendKeys "{ENTER}"
+                [void](Safe-SendKeys "{ENTER}")
                 Start-Sleep -Milliseconds 500
-                Safe-SendKeys "{ESC}"
+                [void](Safe-SendKeys "{ESC}")
                 Start-Sleep -Milliseconds 120
             }
-            Safe-SendKeys "^l"
+            [void](Safe-SendKeys "^l")
             Start-Sleep -Milliseconds 350
-            Safe-SendKeys "^a"
+            [void](Safe-SendKeys "^a")
             Start-Sleep -Milliseconds 80
-            Safe-SendKeys "^v{ENTER}"
+            if (-not (Safe-SendKeys "^v{ENTER}")) { return $false }
+            $script:LastPasteStatus = "ok"
             return $true
         }
         "Antigravity" {
-            Safe-SendKeys "^+i"
+            [void](Safe-SendKeys "^+i")
             if ($newChat) {
                 Start-Sleep -Milliseconds 400
-                Safe-SendKeys "^+l"
+                [void](Safe-SendKeys "^+l")
                 Start-Sleep -Milliseconds 700
             } else {
                 Start-Sleep -Milliseconds 200
             }
-            Safe-SendKeys "^v{ENTER}"
+            if (-not (Safe-SendKeys "^v{ENTER}")) { return $false }
+            $script:LastPasteStatus = "ok"
             return $true
         }
         "Windsurf" {
             # Keystroke automation unverified on this PC: window focused above, but blind keystrokes skipped for safety.
-            # Return $false to prompt manual clipboard paste.
+            $script:LastPasteStatus = "manual paste required"
             return $false
         }
         "VS Code" {
             # Keystroke automation unverified on this PC: window focused above, but blind keystrokes skipped for safety.
-            # Return $false to prompt manual clipboard paste.
+            $script:LastPasteStatus = "manual paste required"
             return $false
         }
         "Terminal" {
             # Terminal / Shell: Blind keystroke injection forbidden for command safety.
-            # Return $false to prompt manual clipboard paste.
+            $script:LastPasteStatus = "manual paste required"
             return $false
         }
         "Codex" {
             # Electron window: the composer is not in the UI Automation tree.
-            # Click the lower-center input, then paste. The Codex process has no window; the app process is ChatGPT.
             if ($newChat) {
-                # No Codex-specific new-chat action is verified for the desktop app.
-                # Keep the prompt copied and avoid sending it into an unverified conversation.
+                $script:LastPasteStatus = "new chat unverified for Codex"
                 return $false
             }
-            if (-not [WinHelper]::ClickLowerComposer([WinHelper]::LastHwnd, 110, 50)) {
+            $geom = Get-ClientComposerGeometry -ClientName "Codex" -DefaultYFromBottom 110 -DefaultWidthPercent 50
+            if (-not [WinHelper]::ClickLowerComposer([WinHelper]::LastHwnd, $geom.YFromBottom, $geom.WidthPercent)) {
+                $script:LastPasteStatus = "click not verified: $([WinHelper]::LastError)"
                 return $false
             }
             Start-Sleep -Milliseconds 200
-            Safe-SendKeys "^v"
+            if (-not (Safe-SendKeys "^v")) { return $false }
             Start-Sleep -Milliseconds 150
-            Safe-SendKeys "{ENTER}"
+            if (-not (Safe-SendKeys "{ENTER}")) { return $false }
+            $script:LastPasteStatus = "ok"
             return $true
         }
         "DeepSeek" {
-            # harness.exe composer is not in the UI Automation tree. Click the lower input, then paste.
-            # If the process is not running, FocusProcess already returned false above.
-            if (-not [WinHelper]::ClickLowerComposer([WinHelper]::LastHwnd, 110, 50)) {
+            # DeepSeek Harness composer is not in the UI Automation tree. Verify click target via WindowFromPoint before pasting.
+            $geom = Get-ClientComposerGeometry -ClientName "DeepSeek" -DefaultYFromBottom 110 -DefaultWidthPercent 50
+            if (-not [WinHelper]::ClickLowerComposer([WinHelper]::LastHwnd, $geom.YFromBottom, $geom.WidthPercent)) {
+                $script:LastPasteStatus = "click not verified: $([WinHelper]::LastError)"
                 return $false
             }
             Start-Sleep -Milliseconds 200
-            Safe-SendKeys "^v"
+            if (-not (Safe-SendKeys "^v")) { return $false }
             Start-Sleep -Milliseconds 150
-            Safe-SendKeys "{ENTER}"
+            if (-not (Safe-SendKeys "{ENTER}")) { return $false }
+            $script:LastPasteStatus = "ok"
+            return $true
+        }
+        "Hermes" {
+            # Hermes Agent (MSIX desktop app): composer sits ~50px above bottom (distinct from DeepSeek's 110px).
+            $geom = Get-ClientComposerGeometry -ClientName "Hermes" -DefaultYFromBottom 50 -DefaultWidthPercent 50
+            if (-not [WinHelper]::ClickLowerComposer([WinHelper]::LastHwnd, $geom.YFromBottom, $geom.WidthPercent)) {
+                $script:LastPasteStatus = "click not verified: $([WinHelper]::LastError)"
+                return $false
+            }
+            Start-Sleep -Milliseconds 200
+            if (-not (Safe-SendKeys "^v")) { return $false }
+            Start-Sleep -Milliseconds 150
+            if (-not (Safe-SendKeys "{ENTER}")) { return $false }
+            $script:LastPasteStatus = "ok"
             return $true
         }
         default {
+            $script:LastPasteStatus = "unsupported client ($clientName)"
             return $false
         }
     }
@@ -6331,14 +6618,18 @@ function Invoke-SendKickoffPrompt {
                     return
                 }
                 $pAgent1 = Get-KickoffPromptForAgent -agentName $s1 -role $cbCursorRole.Text -seatId "seat1"
-                Safe-SetClipboard $pAgent1
+                if (-not (Safe-SetClipboard $pAgent1)) {
+                    $txtStatus.Text = "⚠️ Failed to copy $s1 Kickoff to clipboard ($script:LastPasteStatus). Send aborted."
+                    return
+                }
                 Add-SeatStat -seat $s1 -field "promptsCopied"
                 if (Send-AgentChatPaste -clientName $s1 -newChat $doNew) {
                     Complete-KickoffNewChatOneShot -didNew $doNew
                     $chatNote = if ($doNew) { " (New Chat, then off)" } else { "" }
-                    $txtStatus.Text = "Best-effort send for $s1$chatNote. Prompt is on the clipboard. Confirm it landed in chat."
+                    $txtStatus.Text = "Verified send for $s1$chatNote. Prompt is on the clipboard."
                 } else {
-                    $txtStatus.Text = if ($doNew) { "⚠️ No new $s1 chat was confirmed; kickoff was not sent and New Chat remains armed." } else { "📋 Copied $s1 Kickoff to clipboard (IDE window not found). Focus $s1 and paste." }
+                    $why = if ($script:LastPasteStatus) { $script:LastPasteStatus } else { "IDE window not found" }
+                    $txtStatus.Text = if ($doNew) { "⚠️ No new $s1 chat was confirmed ($why); kickoff was not sent and New Chat remains armed." } else { "📋 Copied $s1 Kickoff to clipboard ($why). Focus $s1 and paste." }
                 }
                 Step-KickoffAutoSwitch
             }
@@ -6348,14 +6639,18 @@ function Invoke-SendKickoffPrompt {
                     return
                 }
                 $pAgent2 = Get-KickoffPromptForAgent -agentName $s2 -role $cbGeminiRole.Text -seatId "seat2"
-                Safe-SetClipboard $pAgent2
+                if (-not (Safe-SetClipboard $pAgent2)) {
+                    $txtStatus.Text = "⚠️ Failed to copy $s2 Kickoff to clipboard ($script:LastPasteStatus). Send aborted."
+                    return
+                }
                 Add-SeatStat -seat $s2 -field "promptsCopied"
                 if (Send-AgentChatPaste -clientName $s2 -newChat $doNew) {
                     Complete-KickoffNewChatOneShot -didNew $doNew
                     $chatNote = if ($doNew) { " (New Chat, then off)" } else { "" }
-                    $txtStatus.Text = "Best-effort send for $s2$chatNote. Prompt is on the clipboard. Confirm it landed in chat."
+                    $txtStatus.Text = "Verified send for $s2$chatNote. Prompt is on the clipboard."
                 } else {
-                    $txtStatus.Text = if ($doNew) { "⚠️ No new $s2 chat was confirmed; kickoff was not sent and New Chat remains armed." } else { "📋 Copied $s2 Kickoff to clipboard (IDE window not found). Focus $s2 and paste." }
+                    $why = if ($script:LastPasteStatus) { $script:LastPasteStatus } else { "IDE window not found" }
+                    $txtStatus.Text = if ($doNew) { "⚠️ No new $s2 chat was confirmed ($why); kickoff was not sent and New Chat remains armed." } else { "📋 Copied $s2 Kickoff to clipboard ($why). Focus $s2 and paste." }
                 }
                 Step-KickoffAutoSwitch
             }
@@ -6379,14 +6674,20 @@ function Invoke-SendKickoffPrompt {
 
                 $cFocused = $false
                 $gFocused = $false
+                $cWhy = ""
+                $gWhy = ""
                 if (-not $skip1) {
-                    Safe-SetClipboard $pAgent1
-                    $cFocused = Send-AgentChatPaste -clientName $s1 -newChat $doNew
+                    if (Safe-SetClipboard $pAgent1) {
+                        $cFocused = Send-AgentChatPaste -clientName $s1 -newChat $doNew
+                    }
+                    $cWhy = $script:LastPasteStatus
                     if (-not $skip2) { Start-Sleep -Milliseconds 600 }
                 }
                 if (-not $skip2) {
-                    Safe-SetClipboard $pAgent2
-                    $gFocused = Send-AgentChatPaste -clientName $s2 -newChat $doNew
+                    if (Safe-SetClipboard $pAgent2) {
+                        $gFocused = Send-AgentChatPaste -clientName $s2 -newChat $doNew
+                    }
+                    $gWhy = $script:LastPasteStatus
                 }
 
                 if ($cFocused -or $gFocused) {
@@ -6396,15 +6697,21 @@ function Invoke-SendKickoffPrompt {
                     $chatNote = if ($doNew) { " (New Chat one-shot, now off)" } else { "" }
                     $txtStatus.Text = "Kicked off occupied seats $s1 and $s2.$chatNote"
                 } elseif ($cFocused -or ($skip2 -and $cFocused)) {
-                    $txtStatus.Text = "Kicked off $s1."
+                    $detail = if (-not $skip2 -and $gWhy) { " ($s2 skipped: $gWhy)" } else { "" }
+                    $txtStatus.Text = "Kicked off $s1.$detail"
                 } elseif ($gFocused) {
-                    $txtStatus.Text = "Kicked off $s2."
+                    $detail = if (-not $skip1 -and $cWhy) { " ($s1 skipped: $cWhy)" } else { "" }
+                    $txtStatus.Text = "Kicked off $s2.$detail"
                 } else {
                     $clip = @()
                     if (-not $skip1) { $clip += "=== [$($s1.ToUpper()) KICKOFF PROMPT] ===" + [Environment]::NewLine + $pAgent1 }
                     if (-not $skip2) { $clip += "=== [$($s2.ToUpper()) KICKOFF PROMPT] ===" + [Environment]::NewLine + $pAgent2 }
-                    Safe-SetClipboard ($clip -join ([Environment]::NewLine + [Environment]::NewLine))
-                    $txtStatus.Text = "Copied kickoff for occupied seats. Focus the IDE to paste."
+                    [void](Safe-SetClipboard ($clip -join ([Environment]::NewLine + [Environment]::NewLine)))
+                    $reasons = @()
+                    if (-not $skip1 -and $cWhy) { $reasons += "$s1`: $cWhy" }
+                    if (-not $skip2 -and $gWhy) { $reasons += "$s2`: $gWhy" }
+                    $whyText = if ($reasons.Count -gt 0) { " (" + ($reasons -join "; ") + ")" } else { "" }
+                    $txtStatus.Text = "Copied kickoff for occupied seats$whyText. Focus the IDE to paste."
                 }
             }
         }
@@ -6486,43 +6793,50 @@ function Trigger-AgentReprompt {
         $pAgent2 = Get-RepromptPromptForAgent -agentName $s2 -role $cbGeminiRole.Text -seatId "seat2"
         $cFocused = $false
         $gFocused = $false
+        $cWhy = ""
+        $gWhy = ""
 
         if ($target -eq "Seat1" -or $target -eq "Cursor" -or $target -eq "Both") {
-            Safe-SetClipboard $pAgent1
-            Add-SeatStat -seat $s1 -field "promptsCopied"
-            if (Send-AgentChatPaste -clientName $s1 -newChat $false) {
-                $cFocused = $true
+            if (Safe-SetClipboard $pAgent1) {
+                Add-SeatStat -seat $s1 -field "promptsCopied"
+                if (Send-AgentChatPaste -clientName $s1 -newChat $false) {
+                    $cFocused = $true
+                }
             }
+            $cWhy = $script:LastPasteStatus
         }
         if ($target -eq "Both") {
             Start-Sleep -Milliseconds 600
         }
         if ($target -eq "Seat2" -or $target -eq "Gemini" -or $target -eq "Both") {
-            Safe-SetClipboard $pAgent2
-            Add-SeatStat -seat $s2 -field "promptsCopied"
-            if (Send-AgentChatPaste -clientName $s2 -newChat $false) {
-                $gFocused = $true
+            if (Safe-SetClipboard $pAgent2) {
+                Add-SeatStat -seat $s2 -field "promptsCopied"
+                if (Send-AgentChatPaste -clientName $s2 -newChat $false) {
+                    $gFocused = $true
+                }
             }
+            $gWhy = $script:LastPasteStatus
         }
 
         if ($cFocused -and $gFocused) {
             $txtStatus.Text = "⚡ Re-prompted $s1 & $s2 (role-aware)."
         } elseif ($target -eq "Both" -and $cFocused) {
-            Safe-SetClipboard $pAgent2
-            $txtStatus.Text = "⚡ Re-prompted $s1. $s2 prompt copied ($s2 not found)."
+            [void](Safe-SetClipboard $pAgent2)
+            $why = if ($gWhy) { $gWhy } else { "$s2 not found" }
+            $txtStatus.Text = "⚡ Re-prompted $s1. $s2 prompt copied ($why)."
         } elseif ($target -eq "Both" -and $gFocused) {
-            Safe-SetClipboard $pAgent1
-            $txtStatus.Text = "⚡ Re-prompted $s2. $s1 prompt copied ($s1 not found)."
+            [void](Safe-SetClipboard $pAgent1)
+            $why = if ($cWhy) { $cWhy } else { "$s1 not found" }
+            $txtStatus.Text = "⚡ Re-prompted $s2. $s1 prompt copied ($why)."
         } elseif ($cFocused -or $gFocused) {
             $who = if ($cFocused) { $s1 } else { $s2 }
             $txtStatus.Text = "⚡ Re-prompted $who (role-aware)."
         } else {
-            if ($target -eq "Seat1" -or $target -eq "Cursor") { Safe-SetClipboard $pAgent1 }
-            elseif ($target -eq "Seat2" -or $target -eq "Gemini") { Safe-SetClipboard $pAgent2 }
-            else {
-                Safe-SetClipboard ("=== [$($s1.ToUpper())] ===" + [Environment]::NewLine + $pAgent1 + [Environment]::NewLine + [Environment]::NewLine + "=== [$($s2.ToUpper())] ===" + [Environment]::NewLine + $pAgent2)
-            }
-            $txtStatus.Text = "⚡ Copied role-aware re-prompt to clipboard (no IDE focused)."
+            if ($target -eq "Seat1" -or $target -eq "Cursor") { [void](Safe-SetClipboard $pAgent1) }
+            elseif ($target -eq "Seat2" -or $target -eq "Gemini") { [void](Safe-SetClipboard $pAgent2) }
+            else { [void](Safe-SetClipboard ("=== [$($s1.ToUpper())] ===" + [Environment]::NewLine + $pAgent1 + [Environment]::NewLine + [Environment]::NewLine + "=== [$($s2.ToUpper())] ===" + [Environment]::NewLine + $pAgent2)) }
+            $why = if ($target -eq "Seat1" -or $target -eq "Cursor") { $cWhy } elseif ($target -eq "Seat2" -or $target -eq "Gemini") { $gWhy } else { "$s1`: $cWhy; $s2`: $gWhy" }
+            $txtStatus.Text = "📋 Copied re-prompt ($why). Focus IDE to paste."
         }
     } catch { $txtStatus.Text = "Error during re-prompt: $_" }
 }
@@ -6699,6 +7013,8 @@ $btnUpdateController.add_Click({ Invoke-ControllerUpdate })
 $script:LastReadBlackboardText = ""
 $script:LastLoadedAlignment = ""
 $script:AlignmentBaselineSet = $false
+$script:LastLoadedObjective = ""
+$script:ObjectiveBaselineSet = $false
 $script:LastCursorPad = $null
 $script:LastGeminiPad = $null
 $script:ActiveTurnOverride = $null
@@ -6713,7 +7029,17 @@ $timer.add_Tick({
     if (Test-Path $script:ScriptFilePath) {
         try {
             $diskTime = (Get-Item $script:ScriptFilePath).LastWriteTime
+            $scriptChangedOnDisk = $false
             if ($diskTime -gt $script:LoadedScriptWriteTime) {
+                $diskHash = try { (Get-FileHash -LiteralPath $script:ScriptFilePath -Algorithm SHA256).Hash } catch { "" }
+                if ($script:LoadedScriptHash -and $diskHash -and ($diskHash -eq $script:LoadedScriptHash)) {
+                    # Timestamp touch without byte change; do not latch prompt lock.
+                    $script:LoadedScriptWriteTime = $diskTime
+                } else {
+                    $scriptChangedOnDisk = $true
+                }
+            }
+            if ($scriptChangedOnDisk) {
                 $script:DiskScriptIsNewer = $true
                 if ($diskTime -ne $script:NewerScriptWriteTime) {
                     $script:NewerScriptWriteTime = $diskTime
@@ -6878,8 +7204,8 @@ function Load-BlackboardIntoUI {
             $s1Esc = [regex]::Escape($s1)
             $s2Esc = [regex]::Escape($s2)
 
-            $newCursorPad = Get-LastMarkdownBody $raw "(?:###|##)\s+(?:$s1Esc|Cursor|Agent\s*1|AI\s*1)(?:\s+Scratchpad)?"
-            $newGeminiPad = Get-LastMarkdownBody $raw "(?:###|##)\s+(?:$s2Esc|Gemini(?:\s+\(Antigravity\))?|Agent\s*2|AI\s*2)(?:\s+Scratchpad)?"
+            $newCursorPad = Get-SeatScratchpadFromRaw -Raw $raw -SeatName $s1 -OtherSeatName $s2 -Slot 1
+            $newGeminiPad = Get-SeatScratchpadFromRaw -Raw $raw -SeatName $s2 -OtherSeatName $s1 -Slot 2
             Update-LastResponsePanes -cursorPad $newCursorPad -geminiPad $newGeminiPad
             
             if ($null -eq $script:LastCursorPad) {
@@ -6921,7 +7247,10 @@ function Load-BlackboardIntoUI {
             }
             
             if (-not $fromTimer) {
-                $txtPrompt.Text = Remove-DanglingSeparators (Get-LastMarkdownBody $raw '##\s+Current Objective\s*&\s*Prompt')
+                $promptLoaded = Remove-DanglingSeparators (Get-LastMarkdownBody $raw '##\s+Current Objective\s*&\s*Prompt')
+                $txtPrompt.Text = $promptLoaded
+                $script:LastLoadedObjective = $promptLoaded.Trim()
+                $script:ObjectiveBaselineSet = $true
                 $alignLoaded = Format-AlignmentIds (Remove-DanglingSeparators (Get-LastMarkdownBody $raw '##\s+Alignment\s*&\s*Agreed Decisions'))
                 $txtAlignment.Text = $alignLoaded
                 $script:LastLoadedAlignment = $alignLoaded.Trim()
@@ -6938,6 +7267,8 @@ function Load-BlackboardIntoUI {
             } else {
                 if (-not $script:FormDirty) {
                     $promptLoaded = Remove-DanglingSeparators (Get-LastMarkdownBody $raw '##\s+Current Objective\s*&\s*Prompt')
+                    $script:LastLoadedObjective = $promptLoaded.Trim()
+                    $script:ObjectiveBaselineSet = $true
                     if ($promptLoaded -and $promptLoaded -ne $txtPrompt.Text) {
                         $txtPrompt.Text = $promptLoaded
                     }
@@ -7608,6 +7939,184 @@ function Invoke-HeadlessUiTest {
             Add-Fail "DeepSeek example profile is not DeepSeek Harness"
         } else {
             Add-Pass "DEEPSEEK_PROFILE"
+        }
+
+        # HUM1: Hermes Profile & Geometry Assert
+        if ($exampleRaw -notmatch '"Hermes Agent"' -or $exampleRaw -notmatch 'NousResearchInc\.HermesAgent_sznbd6dv1j3v4!HermesBundled') {
+            Add-Fail "HERMES_PROFILE example missing Hermes Agent or AUMID"
+        } else {
+            $hCfg = Get-ClientConfiguration
+            $hGeom = Get-ClientComposerGeometry -ClientName "Hermes" -DefaultYFromBottom 50 -DefaultWidthPercent 50
+            $dGeom = Get-ClientComposerGeometry -ClientName "DeepSeek" -DefaultYFromBottom 110 -DefaultWidthPercent 50
+            if ($hCfg.profiles.PSObject.Properties['Hermes'] -and $hGeom.YFromBottom -eq 50 -and $hGeom.YFromBottom -ne $dGeom.YFromBottom) {
+                Add-Pass "HERMES_PROFILE"
+            } else {
+                Add-Fail "HERMES_PROFILE cfg=$($null -ne $hCfg.profiles.PSObject.Properties['Hermes']) hY=$($hGeom.YFromBottom) dY=$($dGeom.YFromBottom)"
+            }
+        }
+
+        # HUM2: Seat identity from board role table + suffix-tolerant round-trip + duplicate collapse
+        $hum2Path = Join-Path $env:TEMP ("blackboard-hum2-" + [guid]::NewGuid().ToString("N") + ".md")
+        $hum2SavedS1 = $cbSeat1Client.SelectedItem
+        $hum2SavedS2 = $cbSeat2Client.SelectedItem
+        $hum2SavedBoard = $script:BlackboardPath
+        try {
+            $hum2Board = @(
+                "# Dual-Session Agent Blackboard",
+                "",
+                "> **Flow Control**: ``🟢 GO``",
+                "> **Project Phase**: ``discuss``",
+                "",
+                "## Agent Roles & Safety",
+                "",
+                "| Participant | Active Role | Status | Sign-off (Complete) |",
+                "|-------------|-------------|--------|---------------------|",
+                "| **Human (Lead)** | ``lead`` | Active | [ ] |",
+                "| **Antigravity** | ``advise`` | Active | [ ] |",
+                "| **DeepSeek** | ``advise`` | Active | [ ] |",
+                "",
+                "## Current Objective & Prompt",
+                "",
+                "HUM2 roundtrip test",
+                "",
+                "## Alignment & Agreed Decisions",
+                "",
+                "## Bugs",
+                "",
+                "_None_",
+                "",
+                "## Working Notes & Scratchpads",
+                "",
+                "### Human (Lead)",
+                "- Active steering notes.",
+                "",
+                "### Antigravity Scratchpad",
+                "- Seat 1 Antigravity note alpha",
+                "",
+                "### DeepSeek Scratchpad",
+                "- (DeepSeek updates here)",
+                "",
+                "### DeepSeek Scratchpad",
+                "- Seat 2 DeepSeek note beta",
+                "",
+                "### DeepSeek Scratchpad — discuss turn 2",
+                "- Seat 2 decorated heading note gamma"
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText($hum2Path, $hum2Board, [System.Text.Encoding]::UTF8)
+
+            $parsedSeats = Get-BoardSeatsFromFile -Path $hum2Path
+            if ($parsedSeats.Seat1 -eq "Antigravity" -and $parsedSeats.Seat2 -eq "DeepSeek") {
+                Add-Pass "HUM2_SEAT_TABLE_TRUTH"
+            } else {
+                Add-Fail "HUM2_SEAT_TABLE_TRUTH s1=[$($parsedSeats.Seat1)] s2=[$($parsedSeats.Seat2)]"
+            }
+
+            $cbSeat1Client.SelectedItem = "Antigravity"
+            $cbSeat2Client.SelectedItem = "DeepSeek"
+            $script:BlackboardPath = $hum2Path
+            $script:ObjectiveBaselineSet = $false
+            $script:AlignmentBaselineSet = $false
+            Save-BlackboardContent -customPath $hum2Path
+            $after1 = [System.IO.File]::ReadAllText($hum2Path, [System.Text.Encoding]::UTF8)
+            $p1After1 = Get-SeatScratchpadFromRaw -Raw $after1 -SeatName "Antigravity" -OtherSeatName "DeepSeek" -Slot 1
+            $p2After1 = Get-SeatScratchpadFromRaw -Raw $after1 -SeatName "DeepSeek" -OtherSeatName "Antigravity" -Slot 2
+
+            Save-BlackboardContent -customPath $hum2Path
+            $after2 = [System.IO.File]::ReadAllText($hum2Path, [System.Text.Encoding]::UTF8)
+            $p1After2 = Get-SeatScratchpadFromRaw -Raw $after2 -SeatName "Antigravity" -OtherSeatName "DeepSeek" -Slot 1
+            $p2After2 = Get-SeatScratchpadFromRaw -Raw $after2 -SeatName "DeepSeek" -OtherSeatName "Antigravity" -Slot 2
+
+            $h1Count = ([regex]::Matches($after2, '(?m)^###\s+Antigravity\s+Scratchpad')).Count
+            $h2Count = ([regex]::Matches($after2, '(?m)^###\s+DeepSeek\s+Scratchpad')).Count
+            $roundOk = ($h1Count -eq 1) -and ($h2Count -eq 1) -and
+                       ($p1After1 -eq $p1After2) -and ($p2After1 -eq $p2After2) -and
+                       ($p1After2 -match 'Seat 1 Antigravity note alpha') -and
+                       ($p2After2 -notmatch 'Seat 1 Antigravity note alpha') -and
+                       ($p2After2 -match 'Seat 2 DeepSeek note beta') -and
+                       ($p2After2 -match 'Seat 2 decorated heading note gamma')
+            if ($roundOk) {
+                Add-Pass "HUM2_ROUNDTRIP_DUPLICATE_AND_SUFFIX"
+            } else {
+                Add-Fail "HUM2_ROUNDTRIP_DUPLICATE_AND_SUFFIX h1=$h1Count h2=$h2Count p1=[$p1After2] p2=[$p2After2]"
+            }
+        } finally {
+            $script:BlackboardPath = $hum2SavedBoard
+            if ($hum2SavedS1) { $cbSeat1Client.SelectedItem = $hum2SavedS1 }
+            if ($hum2SavedS2) { $cbSeat2Client.SelectedItem = $hum2SavedS2 }
+            if (Test-Path -LiteralPath $hum2Path) { Remove-Item -LiteralPath $hum2Path -Force -ErrorAction SilentlyContinue }
+            if (Test-Path -LiteralPath "$hum2Path.bak") { Remove-Item -LiteralPath "$hum2Path.bak" -Force -ErrorAction SilentlyContinue }
+        }
+
+        # HUM3: Manual phase override while Auto-Step L3 is active
+        $hum3SavedAuto = Get-AutoStepMode
+        $hum3SavedPhase = Get-PhaseString
+        try {
+            Set-AutoStepMode "Off"
+            Set-Phase "discuss"
+            Set-RolesForPhase "discuss"
+            Set-AutoStepMode "L3"
+            $cbPhaseEnabledInL3 = [bool]$cbPhase.IsEnabled
+            $script:SuppressPhaseAutoAdvance = $true
+            $script:SuppressFormDirty = $true
+            $chkSignHuman.IsChecked = $true
+            $chkSignCursor.IsChecked = $true
+            $chkSignGemini.IsChecked = $true
+            $script:SuppressPhaseAutoAdvance = $false
+            $script:SuppressFormDirty = $false
+            $script:SuppressRoleDefault = $false
+            $script:PhaseAdvanceGateLatched = $false
+            # Simulate human manually picking 'implement' in the ComboBox
+            for ($pi = 0; $pi -lt $cbPhase.Items.Count; $pi++) {
+                $pToken = (([string]$cbPhase.Items[$pi].Content) -split " ")[0].ToLower()
+                if ($pToken -eq "implement") {
+                    $cbPhase.SelectedIndex = $pi
+                    break
+                }
+            }
+            $phaseAfterManual = Get-PhaseString
+            $latchedAfterManual = [bool]$script:PhaseAdvanceGateLatched
+            $signsCleared = (-not $chkSignHuman.IsChecked) -and (-not $chkSignCursor.IsChecked) -and (-not $chkSignGemini.IsChecked)
+            $rolesApplied = ($cbCursorRole.Text -eq "review" -and $cbGeminiRole.Text -eq "review")
+            Check-PhaseAutoAdvance
+            $phaseAfterCheck = Get-PhaseString
+            if ($cbPhaseEnabledInL3 -and $phaseAfterManual -eq "implement" -and $phaseAfterCheck -eq "implement" -and $latchedAfterManual -and $signsCleared -and $rolesApplied) {
+                Add-Pass "PHASE_MANUAL_OVERRIDE_L3"
+            } else {
+                Add-Fail "PHASE_MANUAL_OVERRIDE_L3 enabled=$cbPhaseEnabledInL3 p1=$phaseAfterManual p2=$phaseAfterCheck latch=$latchedAfterManual cleared=$signsCleared roles=$rolesApplied ($($cbCursorRole.Text)/$($cbGeminiRole.Text))"
+            }
+        } finally {
+            Set-AutoStepMode $hum3SavedAuto
+            Set-Phase $hum3SavedPhase
+        }
+
+        # HUM4: Verified clipboard & click-target failure reporting
+        $clipEmptyOk = (-not (Safe-SetClipboard "")) -and ($script:LastPasteStatus -match 'empty')
+        $clickNullOk = (-not ([WinHelper]::ClickLowerComposer([IntPtr]::Zero, 110, 50))) -and (-not [string]::IsNullOrWhiteSpace([WinHelper]::LastError))
+        if ($clipEmptyOk -and $clickNullOk) {
+            Add-Pass "HUM4_PASTE_VERIFY_SAFE"
+        } else {
+            Add-Fail "HUM4_PASTE_VERIFY_SAFE clipEmpty=$clipEmptyOk clickNull=$clickNullOk err=[$([WinHelper]::LastError)]"
+        }
+
+        # HUM5: Lease clock-skew tolerance & whole-file Objective clobber protection
+        $skewFresh = -not (Test-BoardLeaseStale ([pscustomobject]@{ acquiredUtc = [datetime]::UtcNow.AddSeconds(-40).ToString("o"); ttlSeconds = 30 }))
+        $skewStale = Test-BoardLeaseStale ([pscustomobject]@{ acquiredUtc = [datetime]::UtcNow.AddMinutes(-5).ToString("o"); ttlSeconds = 30 })
+        $savedObjBase = $script:LastLoadedObjective
+        $savedObjSet = $script:ObjectiveBaselineSet
+        try {
+            $script:LastLoadedObjective = "HUM1: original"
+            $script:ObjectiveBaselineSet = $true
+            $diskChangedRaw = "## Current Objective & Prompt`r`n`r`nHUM1: updated on disk`r`n`r`n---"
+            $resDiskWins = Resolve-ObjectiveSaveText -Textbox "HUM1: original" -DiskRaw $diskChangedRaw
+            $resConflict = Resolve-ObjectiveSaveText -Textbox "HUM1: edited in UI" -DiskRaw $diskChangedRaw
+            if ($skewFresh -and $skewStale -and $resDiskWins.Source -eq "disk" -and $resDiskWins.Text -eq "HUM1: updated on disk" -and $resConflict.Source -eq "conflict") {
+                Add-Pass "HUM5_UNC_SKEW_AND_CLOBBER"
+            } else {
+                Add-Fail "HUM5_UNC_SKEW_AND_CLOBBER skewFresh=$skewFresh skewStale=$skewStale disk=$($resDiskWins.Source) conflict=$($resConflict.Source)"
+            }
+        } finally {
+            $script:LastLoadedObjective = $savedObjBase
+            $script:ObjectiveBaselineSet = $savedObjSet
         }
 
         # Objective Submit & Item Code Generation Assert

@@ -146,7 +146,7 @@ Even without pre-configuring agent rules or skills, the controller works out of 
 <details>
 <summary><strong>Expand Controller UI & Feature Reference</strong></summary>
 
-- **Auto Step**: Checkbox located on the header row. Enabling Auto Step locks the phase dropdown and advances phases automatically as required sign-offs complete.
+- **Auto Step**: Mode dropdown (`Off`, `L1`, `L2`, `L3`) on the header row. Advances phases automatically as required sign-offs complete; manual phase selection stays enabled and latches auto-advance while clearing sign-offs and applying the phase's standard role pair.
 - **Stats Window**: The header Stats button displays session statistics (prompts copied, turns taken, completions) persisted locally at `$HOME/.blackboard/stats.json`.
 - **Implementation Scope**: The scope dropdown between seats specifies `Code` or `Submit GitHub Issues`. Selecting `Submit GitHub Issues` instructs agents to create issues without editing tracked repository files.
 - **Dual-Implement Safety**: If both seats are set to `implement`, the controller triggers a safety warning and blocks prompt copying/sending until roles are corrected.

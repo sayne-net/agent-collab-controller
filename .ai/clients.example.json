@@ -40,7 +40,16 @@
     },
     "DeepSeek": {
       "process": "DeepSeek Harness",
+      "composerYFromBottom": 110,
+      "composerWidthPercent": 50,
       "description": "DeepSeek V4 Flash (DeepSeek Harness IDE)"
+    },
+    "Hermes": {
+      "process": "Hermes Agent",
+      "aumid": "NousResearchInc.HermesAgent_sznbd6dv1j3v4!HermesBundled",
+      "composerYFromBottom": 50,
+      "composerWidthPercent": 50,
+      "description": "NousResearch Hermes Agent (MSIX desktop app)"
     },
     "None": {
       "process": "",
