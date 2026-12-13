@@ -118,10 +118,18 @@ try {
         } catch [System.IO.IOException] {
             try {
                 if (Test-Path -LiteralPath $leasePath) {
-                    $existing = Get-Content -LiteralPath $leasePath -Raw | ConvertFrom-Json
-                    $acq = [DateTime]::Parse($existing.acquiredUtc).ToUniversalTime()
-                    $ttl = if ($existing.ttlSeconds) { [int]$existing.ttlSeconds } else { 30 }
-                    if (([DateTime]::UtcNow - $acq).TotalSeconds -gt $ttl) {
+                    $ttl = 30
+                    $acq = $null
+                    try {
+                        $existing = Get-Content -LiteralPath $leasePath -Raw | ConvertFrom-Json
+                        if ($existing.ttlSeconds) { $ttl = [int]$existing.ttlSeconds }
+                        if ($existing.acquiredUtc) { $acq = [DateTime]::Parse($existing.acquiredUtc).ToUniversalTime() }
+                    } catch {}
+                    if ($null -eq $acq) {
+                        $acq = (Get-Item -LiteralPath $leasePath).LastWriteTimeUtc
+                    }
+                    # 30s clock-skew tolerance matching Test-BoardLeaseStale
+                    if (([DateTime]::UtcNow - $acq).TotalSeconds -gt ($ttl + 30)) {
                         Remove-Item -LiteralPath $leasePath -Force -ErrorAction SilentlyContinue
                         continue
                     }
@@ -131,7 +139,24 @@ try {
         }
     }
     if (-not $leaseAcquired) {
-        throw "Could not acquire board lease at $leasePath within 10s."
+        $diag = ""
+        try {
+            if (Test-Path -LiteralPath $leasePath) {
+                $rawLease = (Get-Content -LiteralPath $leasePath -Raw -ErrorAction SilentlyContinue)
+                $lTtl = 30; $lAcq = $null
+                try {
+                    $lo = $rawLease | ConvertFrom-Json
+                    if ($lo.ttlSeconds) { $lTtl = [int]$lo.ttlSeconds }
+                    if ($lo.acquiredUtc) { $lAcq = [DateTime]::Parse($lo.acquiredUtc).ToUniversalTime() }
+                } catch {}
+                if ($null -eq $lAcq) { $lAcq = (Get-Item -LiteralPath $leasePath).LastWriteTimeUtc }
+                $lState = if (([DateTime]::UtcNow - $lAcq).TotalSeconds -gt ($lTtl + 30)) { "stale" } else { "live" }
+                $delErr = ""
+                try { Remove-Item -LiteralPath $leasePath -Force -ErrorAction Stop } catch { $delErr = $_.Exception.Message }
+                $diag = " existing=$lState raw=[$rawLease] delErr=[$delErr]"
+            }
+        } catch {}
+        throw "Could not acquire board lease at $leasePath within 10s.$diag"
     }
 
     $origBytes = [System.IO.File]::ReadAllBytes($Board)

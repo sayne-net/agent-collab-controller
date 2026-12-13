@@ -3594,6 +3594,37 @@ function Test-HasAgreeToken {
     return [regex]::IsMatch($pad, '(?im)^\s*[-*]?\s*`?(?:-\s*)?`?\*\*Agree\*\*`?\s*:?\s*$')
 }
 
+function Test-AgreedSentenceMatch {
+    param([string]$a, [string]$b)
+    if ([string]::IsNullOrWhiteSpace($a) -or [string]::IsNullOrWhiteSpace($b)) { return $false }
+    if (Test-AlignmentRepeat $a $b) { return $true }
+    $getTopicKey = {
+        param([string]$line)
+        $clean = $line -replace '^\s*\[AG-\d+\]\s*', ''
+        if ($clean -match '(?i)^\s*(?:\[(AG-\d+)\]|(HUM\d+|CUR\d+|ANT\d+)\b)') {
+            if ($Matches[1]) { return $Matches[1].ToUpperInvariant() }
+            if ($Matches[2]) { return $Matches[2].ToUpperInvariant() }
+        }
+        return ""
+    }
+    $kA = & $getTopicKey $a
+    $kB = & $getTopicKey $b
+    if ($kA -and $kB -and ($kA -eq $kB)) { return $true }
+    $wA = @(Get-AlignmentWords ($a -replace '^\s*\[AG-\d+\]\s*', ''))
+    $wB = @(Get-AlignmentWords ($b -replace '^\s*\[AG-\d+\]\s*', ''))
+    if ($wA.Count -gt 0 -and $wB.Count -gt 0) {
+        $setA = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $setB = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($w in $wA) { [void]$setA.Add($w) }
+        foreach ($w in $wB) { [void]$setB.Add($w) }
+        $inter = 0
+        foreach ($w in $setA) { if ($setB.Contains($w)) { $inter++ } }
+        $union = $setA.Count + $setB.Count - $inter
+        if ($union -gt 0 -and (($inter / $union) -ge 0.65)) { return $true }
+    }
+    return $false
+}
+
 function Get-SharedAgreedLines {
     param([string]$pad1, [string]$pad2)
     $left = @(Get-AgreedSentences $pad1)
@@ -3610,7 +3641,10 @@ function Get-SharedAgreedLines {
     if (Test-HasAgreeToken $pad1) { foreach ($s in $right) { & $add $s } }
     foreach ($s in $left) {
         foreach ($t in $right) {
-            if ($s.Equals([string]$t, [System.StringComparison]::OrdinalIgnoreCase)) { & $add $s }
+            if (Test-AgreedSentenceMatch $s $t) {
+                $pick = if ($t.Length -ge $s.Length) { $t } else { $s }
+                & $add $pick
+            }
         }
     }
     return @($shared)
@@ -4278,8 +4312,8 @@ function Invoke-UnsignedTestRollback {
         if ($chkSignGemini) { $chkSignGemini.IsChecked = $false }
         Set-Phase "implement"
         $script:UnsignedRollbackStreak++
-        if ($cbCursorRole -and $cbCursorRole.Text -eq "review") { Add-SeatStat -seat (Get-Seat1Client) -field "reviewCatches" }
-        if ($cbGeminiRole -and $cbGeminiRole.Text -eq "review") { Add-SeatStat -seat (Get-Seat2Client) -field "reviewCatches" }
+        if ((Get-NormalizedRole (Get-ComboRoleText $cbCursorRole)) -eq "review") { Add-SeatStat -seat (Get-Seat1Client) -field "reviewCatches" }
+        if ((Get-NormalizedRole (Get-ComboRoleText $cbGeminiRole)) -eq "review") { Add-SeatStat -seat (Get-Seat2Client) -field "reviewCatches" }
         if ($txtStatus) { $txtStatus.Text = "Auto step: an AI $phaseNow turn has no Sign-off [x]. Phase badge returned to implement. Roles were left as assigned. Streak $($script:UnsignedRollbackStreak)." }
         if ($script:UnsignedRollbackStreak -ge 3) {
             # Same headless rule as the debrief ask: never block a test run on a modal.
@@ -4499,7 +4533,8 @@ function Record-RunCompletion {
         } elseif ($script:LastImplementerSeat) {
             $implSeat = $script:LastImplementerSeat
         } else {
-            $implSeat = "Human"
+            # Never fall back to "Human" when no implementer is active.
+            $implSeat = ""
         }
     }
     if ($implSeat -and $implSeat -ne "None") {
@@ -5588,29 +5623,21 @@ function Get-AlignmentWords {
     return @($t.Trim().Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | Where-Object { $_.Length -gt 3 })
 }
 
+function Get-NormalizedAlignmentIdentity {
+    param([string]$text)
+    if ([string]::IsNullOrWhiteSpace($text)) { return "" }
+    $norm = $text -replace '^\s*\[AG-\d+\]\s*', ''
+    $norm = $norm -replace '`', ''
+    $norm = ($norm -replace '\s+', ' ').Trim()
+    return $norm
+}
+
 function Test-AlignmentRepeat {
     param([string]$earlier, [string]$later)
-    $a = @(Get-AlignmentWords $earlier)
-    $b = @(Get-AlignmentWords $later)
-    if ($a.Count -eq 0 -or $b.Count -eq 0) { return $false }
-    $setA = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    $setB = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($w in $a) { [void]$setA.Add($w) }
-    foreach ($w in $b) { [void]$setB.Add($w) }
-    $inter = 0
-    foreach ($w in $setA) { if ($setB.Contains($w)) { $inter++ } }
-    $union = $setA.Count + $setB.Count - $inter
-    if ($union -gt 0 -and (($inter / $union) -ge 0.38)) { return $true }
-    $e = $earlier.ToLowerInvariant()
-    $l = $later.ToLowerInvariant()
-    if ($e -match 'until promote' -and $l -match 'auto-promot') { return $true }
-    if ($e -match 'five turns total' -and $l -match 'not five turns shared') { return $true }
-    if ($e -match 'halt phase' -and $l -match 'reconcile') { return $true }
-    if ($e -match '5-turn' -and $l -match 'five turns') { return $true }
-    if ($e -match '\bcur-?\d+' -and $e -match '\bant-?\d+' -and $l -match '\bcur-?\d+' -and $l -match '\bant-?\d+') { return $true }
-    if ($e -match 'is cursor' -and $e -match 'is antigravity' -and $l -match 'is cursor' -and $l -match 'is antigravity') { return $true }
-    if ($e -match 'through v1\.5\.1' -and $l -match 'through v1\.5\.1') { return $true }
-    return $false
+    $a = Get-NormalizedAlignmentIdentity $earlier
+    $b = Get-NormalizedAlignmentIdentity $later
+    if ([string]::IsNullOrEmpty($a) -or [string]::IsNullOrEmpty($b)) { return $false }
+    return $a.Equals($b, [System.StringComparison]::OrdinalIgnoreCase)
 }
 
 function Format-AlignmentIds {
@@ -5657,8 +5684,10 @@ function Format-AlignmentIds {
     $keepIds = New-Object System.Collections.Generic.List[int]
     for ($i = $bodies.Count - 1; $i -ge 0; $i--) {
         $drop = $false
-        foreach ($later in $keep) {
-            if (Test-AlignmentRepeat $bodies[$i] $later) { $drop = $true; break }
+        if ($bodyIds[$i] -le 0) {
+            foreach ($later in $keep) {
+                if (Test-AlignmentRepeat $bodies[$i] $later) { $drop = $true; break }
+            }
         }
         if (-not $drop) {
             $keep.Insert(0, $bodies[$i])
@@ -5892,43 +5921,45 @@ function Register-ItemCodeClick {
     })
 }
 
-function Show-StatsWindow {
+function Format-StatsSummaryText {
     $path = Join-Path $script:UserConfigDir "stats.json"
     $lines = @()
     $s1 = Get-Seat1Client
     $s2 = Get-Seat2Client
+    $seatsToShow = @($s1, $s2, "Human") | Where-Object { $_ -and $_ -ne "None" } | Select-Object -Unique
+    $lines += "As of: $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))"
+    $lines += "Stats File: $path"
+    $lines += ""
+    $lines += ("{0,-14} {1,8} {2,8} {3,8} {4,8} {5,8}" -f "Seat", "Phases", "Catches", "Added", "Removed", "Prompts")
+    $lines += ("{0,-14} {1,8} {2,8} {3,8} {4,8} {5,8}" -f "----", "------", "-------", "-----", "-------", "-------")
 
+    $stats = $null
     if (Test-Path $path) {
         try {
             $stats = Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json
-            $lines += ("{0,-14} {1,8} {2,8} {3,8} {4,8} {5,8}" -f "Seat", "Phases", "Catches", "Added", "Removed", "Prompts")
-            $lines += ("{0,-14} {1,8} {2,8} {3,8} {4,8} {5,8}" -f "----", "------", "-------", "-----", "-------", "-------")
-            foreach ($p in $stats.PSObject.Properties) {
-                $r = $p.Value
-                $runs = if ($r.runs -ne $null) { $r.runs } else { 0 }
-                $catches = if ($r.reviewCatches -ne $null) { $r.reviewCatches } else { 0 }
-                $added = if ($r.linesAdded -ne $null) { $r.linesAdded } else { 0 }
-                $removed = if ($r.linesRemoved -ne $null) { $r.linesRemoved } else { 0 }
-                $prompts = if ($r.promptsCopied -ne $null) { $r.promptsCopied } else { 0 }
-                $lines += ("{0,-14} {1,8} {2,8} {3,8} {4,8} {5,8}" -f $p.Name, $runs, $catches, ("+" + $added), ("-" + $removed), $prompts)
-            }
         } catch {
-            $lines += "Could not parse stats.json."
+            return "As of: $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))`r`nCould not parse stats.json."
         }
     }
 
-    if ($lines.Count -eq 0) {
-        $lines += "Stats File: $path"
-        $lines += "(No recorded history yet. Baseline for configured seats:)"
-        $lines += ""
-        $lines += ("{0,-14} {1,8} {2,8} {3,8} {4,8} {5,8}" -f "Seat", "Phases", "Catches", "Added", "Removed", "Prompts")
-        $lines += ("{0,-14} {1,8} {2,8} {3,8} {4,8} {5,8}" -f "----", "------", "-------", "-----", "-------", "-------")
-        $seatsToShow = @($s1, $s2, "Human") | Where-Object { $_ -and $_ -ne "None" } | Select-Object -Unique
-        foreach ($seat in $seatsToShow) {
-            $lines += ("{0,-14} {1,8} {2,8} {3,8} {4,8} {5,8}" -f $seat, 0, 0, "+0", "-0", 0)
-        }
+    $totRuns = 0; $totCatches = 0; $totAdded = 0; $totRemoved = 0; $totPrompts = 0
+    foreach ($seat in $seatsToShow) {
+        $r = if ($stats -and $stats.PSObject.Properties[$seat]) { $stats.$seat } else { $null }
+        $runs    = if ($r -and $null -ne $r.runs)          { [int]$r.runs }          else { 0 }
+        $catches = if ($r -and $null -ne $r.reviewCatches) { [int]$r.reviewCatches } else { 0 }
+        $added   = if ($r -and $null -ne $r.linesAdded)    { [int]$r.linesAdded }    else { 0 }
+        $removed = if ($r -and $null -ne $r.linesRemoved)  { [int]$r.linesRemoved }  else { 0 }
+        $prompts = if ($r -and $null -ne $r.promptsCopied) { [int]$r.promptsCopied } else { 0 }
+        $totRuns += $runs; $totCatches += $catches; $totAdded += $added; $totRemoved += $removed; $totPrompts += $prompts
+        $lines += ("{0,-14} {1,8} {2,8} {3,8} {4,8} {5,8}" -f $seat, $runs, $catches, ("+" + $added), ("-" + $removed), $prompts)
     }
-    $body = $lines -join [Environment]::NewLine
+    $lines += ("{0,-14} {1,8} {2,8} {3,8} {4,8} {5,8}" -f "----", "------", "-------", "-----", "-------", "-------")
+    $lines += ("{0,-14} {1,8} {2,8} {3,8} {4,8} {5,8}" -f "Total", $totRuns, $totCatches, ("+" + $totAdded), ("-" + $totRemoved), $totPrompts)
+    return ($lines -join [Environment]::NewLine)
+}
+
+function Show-StatsWindow {
+    $body = Format-StatsSummaryText
     $win = New-Object System.Windows.Window
     $win.Title = "Per-seat stats"
     $win.Width = 520
@@ -6037,10 +6068,13 @@ function Resolve-HumanNotesSaveText {
 function Resolve-AlignmentSaveText {
     param([string]$Textbox, [string]$DiskRaw)
     $box = (Format-AlignmentIds (Remove-DanglingSeparators $Textbox)).Trim()
+    $disk = Get-AlignmentBodyFromRaw $DiskRaw
+    if ([string]::IsNullOrWhiteSpace($box) -and -not [string]::IsNullOrWhiteSpace($disk)) {
+        return [pscustomobject]@{ Text = $disk; Source = "conflict" }
+    }
     if (-not $script:AlignmentBaselineSet) {
         return [pscustomobject]@{ Text = $box; Source = "box" }
     }
-    $disk = Get-AlignmentBodyFromRaw $DiskRaw
     $last = [string]$script:LastLoadedAlignment
     if ($null -ne $last) { $last = $last.Trim() } else { $last = "" }
     $diskChanged = ($disk -ne $last)
@@ -6349,6 +6383,36 @@ $script:HeadlessFocusOk = $true
 $script:HeadlessClickShim = $false
 $script:HeadlessClickOk = $true
 $script:HeadlessClickCalls = 0
+$script:HeadlessUiaFocusShim = $false
+$script:HeadlessUiaFocusOk = $true
+
+function Focus-AntigravityComposer {
+    param([IntPtr]$hwnd)
+    if ($script:HeadlessUiaFocusShim) { return [bool]$script:HeadlessUiaFocusOk }
+    if ($hwnd -eq [IntPtr]::Zero) { return $false }
+    try {
+        Add-Type -AssemblyName UIAutomationClient -ErrorAction SilentlyContinue
+        Add-Type -AssemblyName UIAutomationTypes -ErrorAction SilentlyContinue
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+        if ($null -eq $root) { return $false }
+        $condType = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Edit
+        )
+        $condName = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty,
+            "Message"
+        )
+        $cond = New-Object System.Windows.Automation.AndCondition($condType, $condName)
+        $edit = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+        if ($null -eq $edit) { return $false }
+        $edit.SetFocus()
+        Start-Sleep -Milliseconds 60
+        return [bool]$edit.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::HasKeyboardFocusProperty)
+    } catch {
+        return $false
+    }
+}
 
 function Safe-SendKeys([string]$keys) {
     if ($script:HeadlessSendKeysShim) {
@@ -6465,15 +6529,38 @@ function Send-AgentChatPaste {
             return $true
         }
         "Antigravity" {
-            [void](Safe-SendKeys "^+i")
-            if ($newChat) {
-                Start-Sleep -Milliseconds 400
-                [void](Safe-SendKeys "^+l")
-                Start-Sleep -Milliseconds 700
-            } else {
-                Start-Sleep -Milliseconds 200
+            # Do not send blind ^+i (toggle can close an already-open pane or miss the input).
+            # Focus the UIA Edit "Message" element inside the Antigravity HWND, fall back to ClickLowerComposer,
+            # and fail closed with zero keystrokes if neither can be verified.
+            $agFocused = Focus-AntigravityComposer -hwnd ([WinHelper]::LastHwnd)
+            if (-not $agFocused) {
+                $geom = Get-ClientComposerGeometry -ClientName "Antigravity" -DefaultYFromBottom 80 -DefaultWidthPercent 75
+                $agFocused = if ($script:HeadlessClickShim) { $script:HeadlessClickCalls++; $script:HeadlessClickOk } else { [WinHelper]::ClickLowerComposer([WinHelper]::LastHwnd, $geom.YFromBottom, $geom.WidthPercent) }
             }
-            if (-not (Safe-SendKeys "^v{ENTER}")) { return $false }
+            if (-not $agFocused) {
+                $script:LastPasteStatus = "prompt box not focused (unverified)"
+                return $false
+            }
+            if ($newChat) {
+                if (-not (Safe-SendKeys "^+l")) { return $false }
+                if (-not $script:HeadlessSendKeysShim) {
+                    Start-Sleep -Milliseconds 700
+                    $reFocus = Focus-AntigravityComposer -hwnd ([WinHelper]::LastHwnd)
+                    if (-not $reFocus) {
+                        $geom = Get-ClientComposerGeometry -ClientName "Antigravity" -DefaultYFromBottom 80 -DefaultWidthPercent 75
+                        $reFocus = if ($script:HeadlessClickShim) { $script:HeadlessClickCalls++; $script:HeadlessClickOk } else { [WinHelper]::ClickLowerComposer([WinHelper]::LastHwnd, $geom.YFromBottom, $geom.WidthPercent) }
+                    }
+                    if (-not $reFocus) {
+                        $script:LastPasteStatus = "prompt box not focused after new chat (unverified)"
+                        return $false
+                    }
+                }
+            } else {
+                if (-not $script:HeadlessSendKeysShim) { Start-Sleep -Milliseconds 150 }
+            }
+            if (-not (Safe-SendKeys "^v")) { return $false }
+            if (-not $script:HeadlessSendKeysShim) { Start-Sleep -Milliseconds 150 }
+            if (-not (Safe-SendKeys "{ENTER}")) { return $false }
             $script:LastPasteStatus = "ok"
             return $true
         }
@@ -6814,6 +6901,7 @@ function Invoke-SendKickoffPrompt {
                 }
                 Add-SeatStat -seat $s1 -field "promptsCopied"
                 if (Send-AgentChatPaste -clientName $s1 -newChat $doNew) {
+                    Add-SeatStat -seat $s1 -field "runs"
                     Complete-KickoffNewChatOneShot -didNew $doNew
                     $chatNote = if ($doNew) { " (New Chat, then off)" } else { "" }
                     $txtStatus.Text = "Verified send for $s1$chatNote. Prompt is on the clipboard."
@@ -6835,6 +6923,7 @@ function Invoke-SendKickoffPrompt {
                 }
                 Add-SeatStat -seat $s2 -field "promptsCopied"
                 if (Send-AgentChatPaste -clientName $s2 -newChat $doNew) {
+                    Add-SeatStat -seat $s2 -field "runs"
                     Complete-KickoffNewChatOneShot -didNew $doNew
                     $chatNote = if ($doNew) { " (New Chat, then off)" } else { "" }
                     $txtStatus.Text = "Verified send for $s2$chatNote. Prompt is on the clipboard."
@@ -6869,6 +6958,7 @@ function Invoke-SendKickoffPrompt {
                 if (-not $skip1) {
                     if (Safe-SetClipboard $pAgent1) {
                         $cFocused = Send-AgentChatPaste -clientName $s1 -newChat $doNew
+                        if ($cFocused) { Add-SeatStat -seat $s1 -field "runs" }
                     }
                     $cWhy = $script:LastPasteStatus
                     if (-not $skip2) { Start-Sleep -Milliseconds 600 }
@@ -6876,6 +6966,7 @@ function Invoke-SendKickoffPrompt {
                 if (-not $skip2) {
                     if (Safe-SetClipboard $pAgent2) {
                         $gFocused = Send-AgentChatPaste -clientName $s2 -newChat $doNew
+                        if ($gFocused) { Add-SeatStat -seat $s2 -field "runs" }
                     }
                     $gWhy = $script:LastPasteStatus
                 }
@@ -6911,6 +7002,7 @@ function Invoke-SendKickoffPrompt {
 
 if ($btnCopyKickoffPrompt) { $btnCopyKickoffPrompt.add_Click({ Invoke-CopyKickoffPrompt }) }
 if ($btnSendKickoffPrompt) { $btnSendKickoffPrompt.add_Click({ Invoke-SendKickoffPrompt }) }
+if ($btnStats) { $btnStats.add_Click({ Show-StatsWindow }) }
 if ($cbKickoffTarget) { $cbKickoffTarget.add_SelectionChanged({ Update-KickoffButtonTooltips }) }
 
 $btnOpenHistory.add_Click({
@@ -7495,26 +7587,36 @@ function Load-BlackboardIntoUI {
                 }
             }
 
-            # Auto-promote a - **Agreed**: sentence when the other scratchpad has - **Agree**, or when both sentences match.
-            $currentPhase = if ($cbPhase -and $cbPhase.SelectedItem) { [string]$cbPhase.SelectedItem.Content } else { "" }
-            if ($currentPhase -match '^(?:pitch|advise|discuss|plan)' -and (-not $script:FormDirty)) {
+            # Auto-promote a - **Agreed**: sentence when the other scratchpad has - **Agree**, or when both sentences match (including paraphrased / item-keyed decisions).
+            $currentPhase = if ($cbPhase -and $cbPhase.SelectedItem) { ([string]$cbPhase.SelectedItem.Content -split '\s+')[0].ToLowerInvariant() } else { "" }
+            if ($currentPhase -and ($currentPhase -notmatch '^(?:ready|closed)$')) {
                 $sharedLines = @(Get-SharedAgreedLines $newCursorPad $newGeminiPad)
+                $existingAlignRows = @(Get-AgreedSentences $txtAlignment.Text)
                 $newAgreedItems = @()
                 foreach ($item in $sharedLines) {
                     if ($item -match '(?i)^\s*[*◦\-`"]*?\s*(?:Summary|Next)\b') { continue }
-                    $alreadyInAlign = ($txtAlignment.Text -match [regex]::Escape($item))
+                    $alreadyInAlign = $false
+                    foreach ($row in $existingAlignRows) {
+                        if (Test-AgreedSentenceMatch $row $item) { $alreadyInAlign = $true; break }
+                    }
                     if (-not $alreadyInAlign -and -not ($newAgreedItems -contains $item)) {
                         $newAgreedItems += $item
                     }
                 }
                 
                 if ($newAgreedItems.Count -gt 0) {
-                    $appendLines = ($newAgreedItems | ForEach-Object { "- **Agreed**: $_" }) -join [Environment]::NewLine
-                    $joined = Join-TextWithSeparator -existing $txtAlignment.Text -addition $appendLines
-                    if ($joined -ne $txtAlignment.Text) {
-                        $txtAlignment.Text = $joined
-                        Save-BlackboardContent
-                        $txtStatus.Text = "Auto-promoted $($newAgreedItems.Count) agreed decision(s) to Alignment."
+                    if ($script:FormDirty) {
+                        $script:PendingAutoPromote = $true
+                        $txtStatus.Text = "Queued $($newAgreedItems.Count) agreed decision(s) for Alignment (unsaved form edits)."
+                    } else {
+                        $script:PendingAutoPromote = $false
+                        $appendLines = ($newAgreedItems | ForEach-Object { "- **Agreed**: $_" }) -join [Environment]::NewLine
+                        $joined = Join-TextWithSeparator -existing $txtAlignment.Text -addition $appendLines
+                        if ($joined -ne $txtAlignment.Text) {
+                            $txtAlignment.Text = $joined
+                            Save-BlackboardContent
+                            $txtStatus.Text = "Auto-promoted $($newAgreedItems.Count) agreed decision(s) to Alignment."
+                        }
                     }
                 }
             }
@@ -8151,6 +8253,108 @@ function Invoke-HeadlessUiTest {
             Add-Pass "DEEPSEEK_PROFILE"
         }
 
+        # HUM13: Alignment no-fuzzy-drop, empty-box guard, review-phase auto-promote, and paraphrased Agreed matching
+        $fuzzyInput = "- **Agreed**: [AG-1] HUM6 roundtrip check on scripts and fail-closed board-append`r`n`r`n- **Agreed**: [AG-2] HUM7 roundtrip check on scripts and fail-closed smoke-live-smb-paste"
+        $fuzzyPass1 = Format-AlignmentIds $fuzzyInput
+        $fuzzyPass2 = Format-AlignmentIds $fuzzyPass1
+        if (($fuzzyPass2 -match '\[AG-1\]') -and ($fuzzyPass2 -match '\[AG-2\]')) {
+            Add-Pass "ALIGNMENT_NO_FUZZY_DROP"
+        } else {
+            Add-Fail "ALIGNMENT_NO_FUZZY_DROP out=[$fuzzyPass2]"
+        }
+
+        $savedAlignGuardBase = $script:AlignmentBaselineSet
+        try {
+            $script:AlignmentBaselineSet = $false
+            $guardRes = Resolve-AlignmentSaveText -Textbox "" -DiskRaw "## Alignment & Agreed Decisions`r`n`r`n- **Agreed**: [AG-1] Keep this decision`r`n`r`n## Bugs`r`n"
+            if ($guardRes.Source -eq "conflict" -and ($guardRes.Text -match 'Keep this decision')) {
+                Add-Pass "ALIGNMENT_EMPTY_BOX_GUARD"
+            } else {
+                Add-Fail "ALIGNMENT_EMPTY_BOX_GUARD src=$($guardRes.Source) text=$($guardRes.Text)"
+            }
+        } finally {
+            $script:AlignmentBaselineSet = $savedAlignGuardBase
+        }
+
+        $paraLeft  = "- **Agreed**: HUM10's four gates are adopted in PROTOCOL.md."
+        $paraRight = "- **Agreed**: HUM10's four gates are adopted: -Verify mutation test, git archive HEAD checkout, env-qualified counts, and live smoke log."
+        $paraShared = @(Get-SharedAgreedLines $paraLeft $paraRight)
+        if ($paraShared.Count -eq 1 -and ($paraShared[0] -match 'HUM10')) {
+            Add-Pass "HUM13_AGREED_PARAPHRASE"
+        } else {
+            Add-Fail "HUM13_AGREED_PARAPHRASE count=$($paraShared.Count)"
+        }
+
+        $revBoardPath = Join-Path $env:TEMP ("blackboard-hum13-rev-" + [guid]::NewGuid().ToString("N") + ".md")
+        $revSavedBoard = $script:BlackboardPath
+        $revSavedAlign = $txtAlignment.Text
+        $revSavedDirty = $script:FormDirty
+        $revSavedPhase = Get-PhaseString
+        try {
+            $revContent = @(
+                "# Dual-Session Agent Blackboard",
+                "",
+                "> **Flow Control**: ``🟢 GO``",
+                "> **Project Phase**: ``review``",
+                "",
+                "## Agent Roles & Safety",
+                "",
+                "| Participant | Active Role | Status | Sign-off (Complete) |",
+                "|-------------|-------------|--------|---------------------|",
+                "| **Human (Lead)** | ``lead`` | Active | [ ] |",
+                "| **Antigravity** | ``review`` | Active | [ ] |",
+                "| **Hermes** | ``implement`` | Active | [ ] |",
+                "",
+                "## Current Objective & Prompt",
+                "",
+                "HUM13 review promote test",
+                "",
+                "## Alignment & Agreed Decisions",
+                "",
+                "",
+                "",
+                "## Bugs",
+                "",
+                "_None_",
+                "",
+                "## Working Notes & Scratchpads",
+                "",
+                "### Human (Lead)",
+                "- Active steering notes.",
+                "",
+                "### Antigravity Scratchpad",
+                "- **Agreed**: HUM13 review-phase decision lands in Alignment.",
+                "",
+                "### Hermes Scratchpad",
+                "- **Agree**"
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText($revBoardPath, $revContent, (New-Object System.Text.UTF8Encoding($false)))
+            $script:BlackboardPath = $revBoardPath
+            $script:FormDirty = $false
+            $txtAlignment.Text = ""
+            Load-BlackboardIntoUI -fromTimer:$false
+            $revCount1 = @(Get-AgreedSentences $txtAlignment.Text).Count
+            Load-BlackboardIntoUI -fromTimer:$false
+            $revCount2 = @(Get-AgreedSentences $txtAlignment.Text).Count
+            if ($txtAlignment.Text -match 'HUM13 review-phase decision') {
+                Add-Pass "ALIGN_PROMOTE_IN_REVIEW"
+            } else {
+                Add-Fail "ALIGN_PROMOTE_IN_REVIEW align=[$($txtAlignment.Text)]"
+            }
+            if ($revCount1 -eq 1 -and $revCount2 -eq 1) {
+                Add-Pass "PROMOTE_IDEMPOTENT"
+            } else {
+                Add-Fail "PROMOTE_IDEMPOTENT c1=$revCount1 c2=$revCount2"
+            }
+        } finally {
+            $script:BlackboardPath = $revSavedBoard
+            $txtAlignment.Text = $revSavedAlign
+            $script:FormDirty = $revSavedDirty
+            if ($revSavedPhase) { Set-Phase $revSavedPhase }
+            if ($revSavedBoard -and (Test-Path -LiteralPath $revSavedBoard)) { Load-BlackboardIntoUI -fromTimer:$false }
+            if (Test-Path -LiteralPath $revBoardPath) { Remove-Item -LiteralPath $revBoardPath -Force -ErrorAction SilentlyContinue }
+        }
+
         # HUM1: Hermes Profile & Geometry Assert
         if ($exampleRaw -notmatch '"Hermes Agent"' -or $exampleRaw -notmatch 'NousResearchInc\.HermesAgent_sznbd6dv1j3v4!HermesBundled') {
             Add-Fail "HERMES_PROFILE example missing Hermes Agent or AUMID"
@@ -8362,6 +8566,53 @@ function Invoke-HeadlessUiTest {
             $script:HeadlessClickCalls = 0
             $script:ClientConfig.profiles.Hermes.newChatVia = $origHermesVia
             $script:ClientConfig.profiles.Hermes.newChatKeys = $origHermesKeys
+        }
+
+        # HUM11: Antigravity prompt-box focus verification (UIA Edit "Message" -> geometry fallback -> fail closed)
+        try {
+            $script:HeadlessSendKeysShim = $true
+            $script:HeadlessFocusShim = $true
+            $script:HeadlessFocusOk = $true
+            $script:HeadlessClickShim = $true
+            $script:HeadlessUiaFocusShim = $true
+
+            # (a) Fail closed: UIA focus false and geometry click false -> returns $false, zero keystrokes, non-ok status
+            $script:SendKeysLog.Clear()
+            $script:HeadlessClickCalls = 0
+            $script:HeadlessUiaFocusOk = $false
+            $script:HeadlessClickOk = $false
+            $agFailOk = -not (Send-AgentChatPaste -clientName "Antigravity" -newChat $false)
+            $agFailStatus = $script:LastPasteStatus -match 'not focused|unverified'
+            $agFailNoKeys = $script:SendKeysLog.Count -eq 0
+
+            # (b) UIA focus succeeds -> pastes without geometry click
+            $script:SendKeysLog.Clear()
+            $script:HeadlessClickCalls = 0
+            $script:HeadlessUiaFocusOk = $true
+            $script:HeadlessClickOk = $false
+            $agUiaOk = (Send-AgentChatPaste -clientName "Antigravity" -newChat $false) -and ($script:LastPasteStatus -eq "ok") -and ($script:HeadlessClickCalls -eq 0) -and ($script:SendKeysLog.IndexOf("^v") -ge 0) -and ($script:SendKeysLog.IndexOf("{ENTER}") -gt $script:SendKeysLog.IndexOf("^v"))
+
+            # (c) UIA focus fails, geometry click succeeds -> clicks once and pastes
+            $script:SendKeysLog.Clear()
+            $script:HeadlessClickCalls = 0
+            $script:HeadlessUiaFocusOk = $false
+            $script:HeadlessClickOk = $true
+            $agGeomOk = (Send-AgentChatPaste -clientName "Antigravity" -newChat $false) -and ($script:LastPasteStatus -eq "ok") -and ($script:HeadlessClickCalls -eq 1) -and ($script:SendKeysLog.IndexOf("^v") -ge 0)
+
+            if ($agFailOk -and $agFailStatus -and $agFailNoKeys -and $agUiaOk -and $agGeomOk) {
+                Add-Pass "HUM11_AG_FOCUS"
+            } else {
+                Add-Fail "HUM11_AG_FOCUS fc=$agFailOk/$agFailStatus/keys=$($script:SendKeysLog.Count) uia=$agUiaOk geom=$agGeomOk"
+            }
+        } finally {
+            $script:HeadlessSendKeysShim = $false
+            $script:HeadlessFocusShim = $false
+            $script:HeadlessClickShim = $false
+            $script:HeadlessUiaFocusShim = $false
+            $script:HeadlessUiaFocusOk = $true
+            $script:HeadlessClickOk = $true
+            $script:SendKeysLog.Clear()
+            $script:HeadlessClickCalls = 0
         }
 
         # HUM2 fenced-code heading edge + HUM5 Bugs clobber check
@@ -8722,6 +8973,52 @@ function Invoke-HeadlessUiTest {
             } else {
                 Add-Pass "READY_PHASE_INCREMENTED_RUNS"
             }
+        }
+
+        # HUM12: STATS_ATTRIBUTION (no Human fallback on empty implementer; filter/totals/timestamp; btnStats click wired)
+        $origLastImpl = $script:LastImplementerSeat
+        try {
+            Set-ComboToRole $cbCursorRole "advise"
+            Set-ComboToRole $cbGeminiRole "advise"
+            $script:LastImplementerSeat = ""
+            $humanBefore = 0
+            if (Test-Path $statsFile) {
+                $pPre = Get-Content $statsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($pPre.Human -and $null -ne $pPre.Human.runs) { $humanBefore = [int]$pPre.Human.runs }
+            }
+            Record-RunCompletion
+            $humanAfter = 0
+            if (Test-Path $statsFile) {
+                $pPost = Get-Content $statsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($pPost.Human -and $null -ne $pPost.Human.runs) { $humanAfter = [int]$pPost.Human.runs }
+            }
+            $noHumanFallbackOk = ($humanAfter -eq $humanBefore)
+
+            # Retired seat key must be filtered out of Format-StatsSummaryText; Total and As of must be present
+            Add-SeatStat -seat "RetiredSeatXYZ" -field "runs" -amount 9
+            $summaryText = Format-StatsSummaryText
+            $filterOk = ($summaryText -notmatch 'RetiredSeatXYZ') -and ($summaryText -match 'As of:') -and ($summaryText -match '(?m)^Total\s+')
+
+            # btnStats click handler wired
+            $clickWired = $false
+            if ($btnStats) {
+                $ehStoreProp = [System.Windows.UIElement].GetProperty("EventHandlersStore", [System.Reflection.BindingFlags]::Instance -bor [System.Reflection.BindingFlags]::NonPublic)
+                if ($ehStoreProp) {
+                    $store = $ehStoreProp.GetValue($btnStats)
+                    if ($store) {
+                        $handlers = $store.GetRoutedEventHandlers([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)
+                        $clickWired = ($handlers -and $handlers.Length -gt 0)
+                    }
+                }
+            }
+
+            if ($noHumanFallbackOk -and $filterOk -and $clickWired) {
+                Add-Pass "STATS_ATTRIBUTION"
+            } else {
+                Add-Fail "STATS_ATTRIBUTION noHuman=$noHumanFallbackOk filter=$filterOk click=$clickWired"
+            }
+        } finally {
+            $script:LastImplementerSeat = $origLastImpl
         }
 
         # AG-5: layout and pop-out wiring assertions
@@ -9189,6 +9486,19 @@ try {
         Add-Pass "HUM8_BOARD_APPEND_VERIFY"
     } else {
         Add-Fail "HUM8_BOARD_APPEND_VERIFY exit=$baExit eq=$($baAfter -ceq $expectedAll) out=$($baOut -join ' ')"
+    }
+
+    # HUM10: mutation self-test proving -Verify fails when untouched suffix bytes are corrupted
+    $mutScript = Join-Path $baDir "board-append-mut.ps1"
+    $mutSrc = [System.IO.File]::ReadAllText($baScript, [System.Text.Encoding]::UTF8)
+    $mutSrc = $mutSrc.Replace('$newRaw = $newPrefix + $newSection + $newSuffix', '$newRaw = $newPrefix + $newSection + $newSuffix + "CORRUPT"')
+    [System.IO.File]::WriteAllText($mutScript, $mutSrc, (New-Object System.Text.UTF8Encoding($false)))
+    $mutOut = & pwsh -NoProfile -ExecutionPolicy Bypass -File $mutScript -Board $baBoard -Seat "Antigravity" -TextFile $baNoteFile -Verify 2>&1
+    $mutExit = $LASTEXITCODE
+    if ($mutExit -ne 0 -and (($mutOut -join ' ') -match 'VERIFY FAIL')) {
+        Add-Pass "HUM10_VERIFY_MUTATION"
+    } else {
+        Add-Fail "HUM10_VERIFY_MUTATION exit=$mutExit out=$($mutOut -join ' ')"
     }
 } finally {
     if ($baDir -and (Test-Path -LiteralPath $baDir)) {

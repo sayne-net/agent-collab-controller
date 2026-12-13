@@ -76,7 +76,11 @@ if ($Smb) {
             }
             Write-Host "PASS: SMB smoke (lease, stale-steal, board-append -Verify, atomic replace)" -ForegroundColor Green
         } catch {
-            Write-Host "FAIL: SMB smoke failed: $($_.Exception.Message)" -ForegroundColor Red
+            $shareUp = Test-Path -LiteralPath $ShareRoot
+            $leaseInfo = if (Test-Path -LiteralPath $lease) {
+                try { Get-Content -LiteralPath $lease -Raw -ErrorAction SilentlyContinue } catch { "<unreadable>" }
+            } else { "<none>" }
+            Write-Host "FAIL: SMB smoke failed (shareReachable=$shareUp lease=[$leaseInfo]): $($_.Exception.Message)" -ForegroundColor Red
             $overallExit = 1
         } finally {
             if (Test-Path -LiteralPath $scratchRoot) {
