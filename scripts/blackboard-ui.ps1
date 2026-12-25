@@ -1252,10 +1252,12 @@ if (-not ([System.Management.Automation.PSTypeName]"WinHelper").Type) {
                     <TextBlock Text="Project Sign-off" FontWeight="Bold" FontSize="11" Foreground="#F9E2AF" Margin="0,0,0,4"/>
                     <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                         <CheckBox Name="chkSignHuman" Content="Human" Margin="0,0,8,0" ToolTip="Human stays required for Close Project"/>
+                        <CheckBox Name="chkSignHuman2" Content="H2" Visibility="Collapsed" Margin="0,0,6,0" ToolTip="Human 2 Co-Reviewer sign-off (shown when Human 2 is on the board)"/>
                         <CheckBox Name="chkSignCursor" Content="AI 1" Margin="0,0,4,0"/>
                         <CheckBox Name="chkGateSeat1" Content="Gate" IsChecked="True" Margin="0,0,8,0" ToolTip="Seat 1 counts toward sign-off"/>
                         <CheckBox Name="chkSignGemini" Content="AI 2" Margin="0,0,4,0"/>
-                        <CheckBox Name="chkGateSeat2" Content="Gate" IsChecked="True" Margin="0,0,8,0" ToolTip="Seat 2 counts toward sign-off"/>
+                        <CheckBox Name="chkGateSeat2" Content="Gate" IsChecked="True" Margin="0,0,6,0" ToolTip="Seat 2 counts toward sign-off"/>
+                        <Button Name="btnHuman2" Content="👥 H2" Background="#313244" Foreground="#CBA6F7" Padding="5,1" FontSize="10" ToolTip="Human 2 Co-Reviewer: join, edit notes, sign off, or pause/stop"/>
                     </StackPanel>
                     <TextBlock Name="txtGitStatusSummary" Text="Git: clean" FontSize="10" Foreground="#A6ADC8" Margin="0,3,0,0" ToolTip="Read-only git status for active repository"/>
                 </StackPanel>
@@ -1693,6 +1695,8 @@ $cbPhase               = $window.FindName("cbPhase")
 $cbCursorRole          = $window.FindName("cbCursorRole")
 $cbGeminiRole          = $window.FindName("cbGeminiRole")
 $chkSignHuman          = $window.FindName("chkSignHuman")
+$chkSignHuman2         = $window.FindName("chkSignHuman2")
+$btnHuman2             = $window.FindName("btnHuman2")
 $chkSignCursor         = $window.FindName("chkSignCursor")
 $chkSignGemini         = $window.FindName("chkSignGemini")
 $cbAutoStepMode        = $window.FindName("cbAutoStepMode")
@@ -3767,21 +3771,42 @@ $script:CompareViewerSeat1Header = $null
 $script:CompareViewerSeat2Header = $null
 
 function Get-AgreedSentences {
-    param([string]$pad)
-    $out = @()
-    if ([string]::IsNullOrEmpty($pad)) { return $out }
+    param(
+        [string]$pad,
+        [switch]$LatestPerTopic
+    )
+    $out = New-Object System.Collections.Generic.List[string]
+    if ([string]::IsNullOrEmpty($pad)) { return @() }
     $pattern = '(?im)^\s*[-*]?\s*`?(?:-\s*)?`?\*\*Agreed\*\*`?\s*:\s*(.+)$'
+    $topicIdx = @{}
     foreach ($m in [regex]::Matches($pad, $pattern)) {
         # Whitespace only. The capture group is everything after "**Agreed**:", so every
-        # backtick in it belongs to the sentence. Trimming both ends unconditionally stripped
-        # the opening backtick from a decision that began with an inline-code span (how AG-5
-        # lost its first character), and guessing at a "wrapping pair" still corrupted a
-        # sentence that both starts and ends with one, e.g. `Get-ItemCodeToken` parses `AG-4`.
+        # backtick in it belongs to the sentence.
         $val = $m.Groups[1].Value.Trim()
         if ($val -match '(?i)^\s*[*◦\-`"]*?\s*(?:Summary|Next)\b') { continue }
-        if ($val -and ($out -notcontains $val)) { $out += $val }
+        if ($LatestPerTopic) {
+            # Skip drafts explicitly struck through or marked superseded/withdrawn/retired/abandoned.
+            if ($val -match '~~.+~~' -or $val -match '(?i)\b(?:superseded|withdrawn|retired|abandoned)\b') { continue }
+            $topicKey = ""
+            $cleanTopic = $val -replace '^\s*\[AG-\d+\]\s*', ''
+            if ($cleanTopic -match '(?i)^\s*(?:the\s+)?`?(?:\[(AG-\d+)\]|(HUM\d+_[A-Z0-9_]+)|(HUM\d+|CUR\d+|ANT\d+)\b)') {
+                if ($Matches[1]) { $topicKey = $Matches[1].ToUpperInvariant() }
+                elseif ($Matches[2]) { $topicKey = $Matches[2].ToUpperInvariant() }
+                elseif ($Matches[3]) { $topicKey = $Matches[3].ToUpperInvariant() }
+            }
+            if ($topicKey) {
+                if ($topicIdx.ContainsKey($topicKey)) {
+                    $out[$topicIdx[$topicKey]] = $val
+                } else {
+                    $topicIdx[$topicKey] = $out.Count
+                    [void]$out.Add($val)
+                }
+                continue
+            }
+        }
+        if ($val -and ($out -notcontains $val)) { [void]$out.Add($val) }
     }
-    return $out
+    return @($out)
 }
 
 function Test-HasAgreeToken {
@@ -3849,15 +3874,20 @@ function Test-AgreedSentenceMatch {
 
 function Get-SharedAgreedLines {
     param([string]$pad1, [string]$pad2)
-    $left = @(Get-AgreedSentences $pad1)
-    $right = @(Get-AgreedSentences $pad2)
+    $left = @(Get-AgreedSentences $pad1 -LatestPerTopic)
+    $right = @(Get-AgreedSentences $pad2 -LatestPerTopic)
     $shared = New-Object System.Collections.Generic.List[string]
     $add = {
         param($text)
-        foreach ($existing in $shared) {
-            if ($existing.Equals([string]$text, [System.StringComparison]::OrdinalIgnoreCase)) { return }
+        $txt = [string]$text
+        for ($i = 0; $i -lt $shared.Count; $i++) {
+            if ($shared[$i].Equals($txt, [System.StringComparison]::OrdinalIgnoreCase)) { return }
+            if (Test-AgreedSentenceMatch $shared[$i] $txt) {
+                $shared[$i] = $txt
+                return
+            }
         }
-        [void]$shared.Add([string]$text)
+        [void]$shared.Add($txt)
     }
     if (Test-HasAgreeToken $pad2) { foreach ($s in $left) { & $add $s } }
     if (Test-HasAgreeToken $pad1) { foreach ($s in $right) { & $add $s } }
@@ -4370,6 +4400,7 @@ function Test-RequiredSignoffsMet {
         $Mode = Get-AutoStepMode
     }
     if ($chkSignHuman -and -not $chkSignHuman.IsChecked) { return $false }
+    if ($chkSignHuman2 -and $chkSignHuman2.Visibility -eq [System.Windows.Visibility]::Visible -and -not $chkSignHuman2.IsChecked) { return $false }
 
     $seat1 = Get-Seat1Client
     $seat2 = Get-Seat2Client
@@ -5784,6 +5815,7 @@ function Sync-SignoffCheckboxes {
     } elseif ($raw -match '(?m)\|\s*\*\*([^*]+)\*\*\s*\|\s*`lead`\s*\|\s*Active\s*\|\s*\[x\]') {
         $chkSignHuman.IsChecked = $true
     }
+    Sync-Human2UiFromRaw -Raw $raw
 
     # 3. Seat 2: a new latest Sign-off: [x] checks the box. The note from the last advance does not.
     if (Test-RoleNone $cbGeminiRole.Text) {
@@ -6097,6 +6129,95 @@ function Save-Human2ParticipantUpdate {
     } finally {
         Unlock-BoardLease -BoardPath $BoardPath
     }
+}
+
+function Sync-Human2UiFromRaw {
+    param([string]$Raw)
+    if (-not $chkSignHuman2) { return }
+    $h2 = @(Get-BoardParticipants -Raw $Raw | Where-Object { $_.kind -eq 'human' }) | Select-Object -First 1
+    $prevSup = $script:SuppressFormDirty
+    $script:SuppressFormDirty = $true
+    try {
+        if ($h2) {
+            $chkSignHuman2.Visibility = [System.Windows.Visibility]::Visible
+            $chkSignHuman2.Content = $h2.name
+            $chkSignHuman2.IsChecked = [bool]$h2.signedOff
+        } else {
+            $chkSignHuman2.Visibility = [System.Windows.Visibility]::Collapsed
+            $chkSignHuman2.Content = "H2"
+            $chkSignHuman2.IsChecked = $false
+        }
+    } finally {
+        $script:SuppressFormDirty = $prevSup
+    }
+}
+
+function Show-Human2Window {
+    if ([string]::IsNullOrWhiteSpace($script:BlackboardPath) -or -not (Test-Path -LiteralPath $script:BlackboardPath)) {
+        if ($txtStatus) { $txtStatus.Text = "Human 2: open a blackboard file first." }
+        return
+    }
+    $raw = [System.IO.File]::ReadAllText($script:BlackboardPath, [System.Text.Encoding]::UTF8)
+    $existing = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.kind -eq 'human' }) | Select-Object -First 1
+    $defName = if ($existing) { $existing.name } else { "Human 2" }
+    $defId = if ($existing) { $existing.id } else { "human-2" }
+    $defSigned = if ($existing) { [bool]$existing.signedOff } else { $false }
+    $defNotes = ""
+    $headEsc = [regex]::Escape("### $defName")
+    if ($raw -match "(?ms)^$headEsc\s*\r?\n(.*?)(?=\r?\n###\s|\z)") {
+        $defNotes = $Matches[1].Trim()
+    }
+    $dlg = New-Object System.Windows.Window
+    $dlg.Title = "Human 2 Co-Reviewer"
+    $dlg.Width = 460
+    $dlg.Height = 360
+    $dlg.WindowStartupLocation = [System.Windows.WindowStartupLocation]::CenterOwner
+    $dlg.Owner = $window
+    $dlg.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1E1E2E")
+    $dlg.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#CDD6F4")
+
+    $sp = New-Object System.Windows.Controls.StackPanel
+    $sp.Margin = New-Object System.Windows.Thickness(12)
+    $lblN = New-Object System.Windows.Controls.TextBlock; $lblN.Text = "Display Name:"; $lblN.Margin = "0,0,0,4"; [void]$sp.Children.Add($lblN)
+    $tbName = New-Object System.Windows.Controls.TextBox; $tbName.Text = $defName; $tbName.Margin = "0,0,0,8"; [void]$sp.Children.Add($tbName)
+    $lblNotes = New-Object System.Windows.Controls.TextBlock; $lblNotes.Text = "Notes (scoped to ### <Name>):"; $lblNotes.Margin = "0,0,0,4"; [void]$sp.Children.Add($lblNotes)
+    $tbNotes = New-Object System.Windows.Controls.TextBox; $tbNotes.Text = $defNotes; $tbNotes.AcceptsReturn = $true; $tbNotes.TextWrapping = "Wrap"; $tbNotes.Height = 130; $tbNotes.VerticalScrollBarVisibility = "Auto"; $tbNotes.Margin = "0,0,0,8"; [void]$sp.Children.Add($tbNotes)
+    $cbSign = New-Object System.Windows.Controls.CheckBox; $cbSign.Content = "Sign-off (Complete)"; $cbSign.IsChecked = $defSigned; $cbSign.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6E3A1"); $cbSign.Margin = "0,0,0,8"; [void]$sp.Children.Add($cbSign)
+    $lblFlow = New-Object System.Windows.Controls.TextBlock; $lblFlow.Text = "Optional Flow Control (non-Lead cannot clear PAUSE/STOP):"; $lblFlow.Margin = "0,0,0,4"; [void]$sp.Children.Add($lblFlow)
+    $cbFlow = New-Object System.Windows.Controls.ComboBox; $cbFlow.Margin = "0,0,0,12"
+    foreach ($opt in @("(unchanged)", "🟡 PAUSE", "🔴 ALL STOP")) { [void]$cbFlow.Items.Add($opt) }
+    $cbFlow.SelectedIndex = 0
+    [void]$sp.Children.Add($cbFlow)
+    $btnRow = New-Object System.Windows.Controls.StackPanel; $btnRow.Orientation = "Horizontal"; $btnRow.HorizontalAlignment = "Right"
+    $btnSaveH2 = New-Object System.Windows.Controls.Button; $btnSaveH2.Content = "Save Human 2"; $btnSaveH2.Padding = "12,4"; $btnSaveH2.Margin = "0,0,6,0"
+    $btnCancelH2 = New-Object System.Windows.Controls.Button; $btnCancelH2.Content = "Cancel"; $btnCancelH2.Padding = "12,4"
+    $btnCancelH2.add_Click({ $dlg.Close() })
+    $btnSaveH2.add_Click({
+        $nameVal = $tbName.Text.Trim()
+        if (-not $nameVal) { $nameVal = "Human 2" }
+        $reqFlow = if ($cbFlow.SelectedIndex -gt 0) { [string]$cbFlow.SelectedItem } else { "" }
+        $res = Save-Human2ParticipantUpdate -BoardPath $script:BlackboardPath -ParticipantId $defId -DisplayName $nameVal -Role 'co-reviewer' -Notes $tbNotes.Text -SignedOff ([bool]$cbSign.IsChecked) -RequestedFlow $reqFlow
+        if ($res.Ok) {
+            $newRaw = [System.IO.File]::ReadAllText($script:BlackboardPath, [System.Text.Encoding]::UTF8)
+            $script:LastReadBlackboardText = $newRaw
+            Sync-Human2UiFromRaw -Raw $newRaw
+            if ($txtStatus) {
+                $txtStatus.Text = if ($res.FlowBlocked) { "Saved Human 2 ($nameVal); flow resume blocked (Lead only)." } else { "Saved Human 2 ($nameVal) under lease." }
+            }
+            $dlg.Close()
+        } else {
+            [System.Windows.MessageBox]::Show("Could not save Human 2: $($res.Reason)", "Human 2") | Out-Null
+        }
+    })
+    [void]$btnRow.Children.Add($btnSaveH2)
+    [void]$btnRow.Children.Add($btnCancelH2)
+    [void]$sp.Children.Add($btnRow)
+    $dlg.Content = $sp
+    [void]$dlg.ShowDialog()
+}
+
+if ($btnHuman2) {
+    $btnHuman2.add_Click({ Show-Human2Window })
 }
 
 function Invoke-ScopedAlignmentAutoPromote {
@@ -6766,8 +6887,26 @@ function Save-BlackboardContent {
             $cursorScratchpad = $pads.Cursor
             $geminiScratchpad = $pads.Gemini
         }
+    $extraHumans = @(Get-BoardParticipants -Raw $diskForAlign | Where-Object { $_.kind -eq 'human' })
+    $extraHumanRows = @()
+    $extraHumanPads = @()
+    foreach ($eh in $extraHumans) {
+        $ehSign = if ($chkSignHuman2 -and $chkSignHuman2.Visibility -eq [System.Windows.Visibility]::Visible -and $chkSignHuman2.Content -eq $eh.name) {
+            if ($chkSignHuman2.IsChecked) { "[x]" } else { "[ ]" }
+        } else {
+            if ($eh.signedOff) { "[x]" } else { "[ ]" }
+        }
+        $extraHumanRows += ("| **" + $eh.name + "** | " + $q + $eh.role + $q + " | " + $eh.status + " | " + $ehSign + " | <!-- id:" + $eh.id + " -->")
+        $ehHeadEsc = [regex]::Escape("### " + $eh.name)
+        if ($diskForAlign -match "(?ms)^$ehHeadEsc\s*\r?\n(.*?)(?=\r?\n###\s|\z)") {
+            $extraHumanPads += ""
+            $extraHumanPads += ("### " + $eh.name)
+            $extraHumanPads += $Matches[1].TrimEnd("`r", "`n")
+        }
+    }
+
     $buildLines = {
-        @(
+        $outLines = @(
         "# Dual-Session Agent Blackboard",
         "",
         ("> **Flow Control**: " + $q + $flow + $q),
@@ -6784,7 +6923,10 @@ function Save-BlackboardContent {
         "",
         "| Participant | Active Role | Status | Sign-off (Complete) |",
         "|-------------|-------------|--------|---------------------|",
-        ("| " + $humanLabel + " | " + $q + "lead" + $q + " | Active | " + $signHuman + " |"),
+        ("| " + $humanLabel + " | " + $q + "lead" + $q + " | Active | " + $signHuman + " |")
+        )
+        if ($extraHumanRows.Count -gt 0) { $outLines += $extraHumanRows }
+        $outLines += @(
         ("| " + $agent1Label + " | " + $q + $cursorRole + $q + " | Active | " + $signCursor + " |"),
         ("| " + $agent2Label + " | " + $q + $geminiRole + $q + " | Active | " + $signGemini + " |"),
         "",
@@ -6822,6 +6964,8 @@ function Save-BlackboardContent {
         $agent2Header,
         $geminiScratchpad
         )
+        if ($extraHumanPads.Count -gt 0) { $outLines += $extraHumanPads }
+        $outLines
     }
     $lines = & $buildLines
 
@@ -10595,6 +10739,59 @@ DS-PAD-UNCHANGED
         Add-Pass "HUM27_CONCURRENT_MERGE"
     } else {
         Add-Fail "HUM27_CONCURRENT_MERGE"
+    }
+
+    # HUM27_UI_PATH_WIRING: solo keeps chkSignHuman2 collapsed; extra human makes it visible and gates sign-off; Lead save preserves H2 row/notes
+    $origH2Path = $script:BlackboardPath
+    $origH2LeadSign = [bool]$chkSignHuman.IsChecked
+    $origH2C1Sign = [bool]$chkSignCursor.IsChecked
+    $origH2C2Sign = [bool]$chkSignGemini.IsChecked
+    try {
+        Sync-Human2UiFromRaw -Raw $h27Solo
+        $soloCollapsed = ($btnHuman2 -ne $null) -and ($chkSignHuman2 -ne $null) -and ($chkSignHuman2.Visibility -eq [System.Windows.Visibility]::Collapsed)
+        $chkSignHuman.IsChecked = $true; $chkSignCursor.IsChecked = $true; $chkSignGemini.IsChecked = $true
+        $soloSignOk = (Test-RequiredSignoffsMet -Mode "L3")
+
+        Sync-Human2UiFromRaw -Raw $h27After
+        $h2Visible = ($chkSignHuman2.Visibility -eq [System.Windows.Visibility]::Visible) -and ([bool]$chkSignHuman2.IsChecked -eq $true)
+        $chkSignHuman2.IsChecked = $false
+        $h2Blocks = -not (Test-RequiredSignoffsMet -Mode "L3")
+        $chkSignHuman2.IsChecked = $true
+        $h2Passes = (Test-RequiredSignoffsMet -Mode "L3")
+
+        $script:BlackboardPath = $h27Board
+        Save-BlackboardContent -customPath $h27Board
+        $afterLeadSave = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
+        $h2Preserved = ($afterLeadSave -match '<!-- id:human-2 -->') -and ($afterLeadSave -match 'H2 review note')
+
+        if ($soloCollapsed -and $soloSignOk -and $h2Visible -and $h2Blocks -and $h2Passes -and $h2Preserved) {
+            Add-Pass "HUM27_UI_PATH_WIRING"
+        } else {
+            Add-Fail "HUM27_UI_PATH_WIRING solo=$soloCollapsed/$soloSignOk vis=$h2Visible blk=$h2Blocks pass=$h2Passes keep=$h2Preserved"
+        }
+    } finally {
+        $script:BlackboardPath = $origH2Path
+        $chkSignHuman.IsChecked = $origH2LeadSign
+        $chkSignCursor.IsChecked = $origH2C1Sign
+        $chkSignGemini.IsChecked = $origH2C2Sign
+        Sync-Human2UiFromRaw -Raw $h27Solo
+    }
+
+    # HUM28_LATEST_DECISION_WINS: superseded early draft Agreed line must NOT be promoted when a later Agree appears
+    $pDraft = @"
+- **Agreed**: HUM28 old draft seat drift hypothesis.
+- **Agreed**: HUM28 final reconciled scoped disk writer.
+- **Agreed**: HUM29 ~~withdrawn draft wording~~
+"@
+    $pAgree = "- **Agree**"
+    $sharedLatest = @(Get-SharedAgreedLines $pDraft $pAgree)
+    $hasFinal = ($sharedLatest | Where-Object { $_ -match 'final reconciled' }).Count -eq 1
+    $hasOld = ($sharedLatest | Where-Object { $_ -match 'old draft' }).Count -gt 0
+    $hasWithdrawn = ($sharedLatest | Where-Object { $_ -match 'withdrawn' }).Count -gt 0
+    if ($hasFinal -and -not $hasOld -and -not $hasWithdrawn) {
+        Add-Pass "HUM28_LATEST_DECISION_WINS"
+    } else {
+        Add-Fail "HUM28_LATEST_DECISION_WINS count=$($sharedLatest.Count) vals=$($sharedLatest -join ' | ')"
     }
 } finally {
     if (Test-Path -LiteralPath $h27Dir) { Remove-Item -LiteralPath $h27Dir -Recurse -Force -ErrorAction SilentlyContinue }

@@ -20,10 +20,13 @@ if (-not (Test-Path $scriptPath)) {
     exit 1
 }
 
-function Get-ProcessTreeIds {
+function Get-ProcessTreeInfo {
     param([int]$RootId)
     $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+    $byId = @{}
+    foreach ($p in $all) { $byId[[int]$p.ProcessId] = $p }
     $ids = [System.Collections.Generic.HashSet[int]]::new()
+    $meta = @{}
     [void]$ids.Add($RootId)
     $changed = $true
     while ($changed) {
@@ -33,18 +36,47 @@ function Get-ProcessTreeIds {
             $parent = [int]$p.ParentProcessId
             if ($ids.Contains($parent) -and -not $ids.Contains($procId)) {
                 [void]$ids.Add($procId)
+                $meta[$procId] = [PSCustomObject]@{
+                    Id          = $procId
+                    Name        = [string]$p.Name
+                    CommandLine = [string]$p.CommandLine
+                    Creation    = $p.CreationDate
+                }
                 $changed = $true
             }
         }
     }
-    return $ids
+    return $meta
+}
+
+function Get-SurvivingTrackedChildren {
+    param([hashtable]$SeenMeta, [int]$RootId)
+    $alive = @()
+    foreach ($id in @($SeenMeta.Keys)) {
+        if ($id -eq $RootId) { continue }
+        $proc = Get-Process -Id $id -ErrorAction SilentlyContinue
+        if (-not $proc) { continue }
+        $m = $SeenMeta[$id]
+        # Guard against PID reuse: verify process name still matches (and creation time when available).
+        try {
+            $cur = Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction SilentlyContinue
+            if (-not $cur) { continue }
+            if ($m.Name -and [string]$cur.Name -ne $m.Name) { continue }
+            if ($m.Creation -and $cur.CreationDate -and $cur.CreationDate -ne $m.Creation) { continue }
+        } catch {}
+        $alive += $m
+    }
+    return @($alive)
 }
 
 $proc = Start-Process -FilePath "pwsh" -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$scriptPath`"", "-HeadlessTest" -PassThru -NoNewWindow
-$seen = [System.Collections.Generic.HashSet[int]]::new()
+$seenMeta = @{}
 $deadline = [DateTime]::UtcNow.AddSeconds(120)
 while (-not $proc.HasExited -and [DateTime]::UtcNow -lt $deadline) {
-    foreach ($id in (Get-ProcessTreeIds -RootId $proc.Id)) { [void]$seen.Add($id) }
+    $tree = Get-ProcessTreeInfo -RootId $proc.Id
+    foreach ($k in $tree.Keys) {
+        if (-not $seenMeta.ContainsKey($k)) { $seenMeta[$k] = $tree[$k] }
+    }
     Start-Sleep -Milliseconds 200
 }
 if (-not $proc.HasExited) {
@@ -52,20 +84,24 @@ if (-not $proc.HasExited) {
     Write-Error "FAIL: headless run exceeded 120s and was killed."
     exit 1
 }
-Start-Sleep -Milliseconds 400
+# Give closing descendants up to 2000ms to finish OS teardown before declaring a straggler.
+$reapDeadline = [DateTime]::UtcNow.AddMilliseconds(2000)
 $left = @()
-foreach ($id in $seen) {
-    if ($id -eq $proc.Id) { continue }
-    if (Get-Process -Id $id -ErrorAction SilentlyContinue) { $left += $id }
-}
+do {
+    $left = @(Get-SurvivingTrackedChildren -SeenMeta $seenMeta -RootId $proc.Id)
+    if ($left.Count -eq 0) { break }
+    Start-Sleep -Milliseconds 200
+} while ([DateTime]::UtcNow -lt $reapDeadline)
 if ($left.Count -gt 0) {
-    foreach ($id in $left) { & taskkill.exe /PID $id /T /F | Out-Null }
-    $still = @($left | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+    $desc = ($left | ForEach-Object { "$($_.Id):$($_.Name) [$($_.CommandLine)]" }) -join "; "
+    foreach ($item in $left) { & taskkill.exe /PID $item.Id /T /F | Out-Null }
+    $still = @(Get-SurvivingTrackedChildren -SeenMeta $seenMeta -RootId $proc.Id)
     if ($still.Count -gt 0) {
-        Write-Error "FAIL: headless child still running: $($still -join ',')"
+        $stillDesc = ($still | ForEach-Object { "$($_.Id):$($_.Name)" }) -join ", "
+        Write-Error "FAIL: headless child still running: $stillDesc"
         exit 1
     }
-    Write-Error "FAIL: headless child outlived the test and was killed: $($left -join ',')"
+    Write-Error "FAIL: headless child outlived the test (2s grace) and was killed: $desc"
     exit 1
 }
 $log = Join-Path $env:TEMP "blackboard-ui-test-last.txt"
