@@ -1362,7 +1362,12 @@ if (-not ([System.Management.Automation.PSTypeName]"WinHelper").Type) {
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="👑 HUMAN STEERING NOTES" FontWeight="Bold" FontSize="11" Foreground="#F9E2AF" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="👑 HUMAN STEERING NOTES" FontWeight="Bold" FontSize="11" Foreground="#F9E2AF" VerticalAlignment="Center"/>
+                            <Border Name="badgeHumanNotesName" Background="#313244" BorderBrush="#F9E2AF" BorderThickness="1" CornerRadius="4" Padding="5,1" Margin="6,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Name="lblHumanNotesBadge" Text="Human" FontSize="10" FontWeight="SemiBold" Foreground="#F9E2AF"/>
+                            </Border>
+                        </StackPanel>
                         <Button Grid.Column="1" Name="btnPromoteNotes" Content="📝 Promote to Prompt" Background="#313244" Foreground="#F9E2AF" Padding="6,2" FontSize="10" ToolTip="Draft a Prompt from these steering notes (requires confirmation before replacing Current Objective)"/>
                     </Grid>
                     <Grid Grid.Row="1" Margin="0,0,0,6">
@@ -1730,6 +1735,8 @@ $txtNewObjectiveItem    = $window.FindName("txtNewObjectiveItem")
 $btnSubmitObjectiveItem = $window.FindName("btnSubmitObjectiveItem")
 $txtAlignment          = $window.FindName("txtAlignment")
 $txtHumanNotes         = $window.FindName("txtHumanNotes")
+$badgeHumanNotesName   = $window.FindName("badgeHumanNotesName")
+$lblHumanNotesBadge    = $window.FindName("lblHumanNotesBadge")
 $txtNewNoteItem        = $window.FindName("txtNewNoteItem")
 $btnSubmitNoteItem     = $window.FindName("btnSubmitNoteItem")
 $chkEnableTooltips     = $window.FindName("chkEnableTooltips")
@@ -3961,8 +3968,9 @@ function Get-SharedAgreedLines {
         [void]$shared.Add($txt)
     }
     # A bare **Agree** token only ratifies the OTHER pad's latest turn block, never historical Turn 1 drafts.
+    # Semantically dedupe across pads so both-pads-bare-Agree with paraphrased lines does not emit duplicates (AG-94).
     if (Test-HasAgreeToken $latestPad2) { foreach ($s in $left) { & $add $s $true } }
-    if (Test-HasAgreeToken $latestPad1) { foreach ($s in $right) { & $add $s $true } }
+    if (Test-HasAgreeToken $latestPad1) { foreach ($s in $right) { & $add $s } }
     foreach ($s in $left) {
         foreach ($t in $right) {
             if (Test-AgreedSentenceMatch $s $t) {
@@ -5384,16 +5392,22 @@ function Invoke-CloseProjectWorkflow {
     $need1 = Test-SeatRequired $cbCursorRole $s1 $chkGateSeat1
     $need2 = Test-SeatRequired $cbGeminiRole $s2 $chkGateSeat2
 
-    $signHumanMet = $signHuman
-    $signSeat1Met = (-not $need1) -or $signCursor
-    $signSeat2Met = (-not $need2) -or $signGemini
-    $allSigned = $signHumanMet -and $signSeat1Met -and $signSeat2Met
+    $missingExtraHumans = @()
+    foreach ($cbH in @($chkSignHuman2, $chkSignHuman3, $chkSignHuman4)) {
+        if ($cbH -and $cbH.Visibility -eq [System.Windows.Visibility]::Visible -and -not $cbH.IsChecked) {
+            $missingExtraHumans += [string]$cbH.Content
+        }
+    }
+    $allSigned = Test-RequiredSignoffsMet -Mode "L3"
     $phaseNow = Get-PhaseString
 
     if (-not $allSigned) {
-        $neededList = @("Human")
-        if ($need1) { $neededList += $s1 }
-        if ($need2) { $neededList += $s2 }
+        $neededList = @()
+        if (-not $signHuman) { $neededList += "Human" }
+        foreach ($mh in $missingExtraHumans) { $neededList += $mh }
+        if ($need1 -and -not $signCursor) { $neededList += $s1 }
+        if ($need2 -and -not $signGemini) { $neededList += $s2 }
+        if ($neededList.Count -eq 0) { $neededList += "Human" }
         $neededStr = $neededList -join ", "
         if ($promptConfirm) {
             [System.Windows.MessageBox]::Show(
@@ -5491,7 +5505,7 @@ function Get-RoleGuidance {
         return "This project/objective is READY. All sign-offs complete. Hold IDLE. Do not modify files or execute tasks unless a new active objective is assigned."
     }
     if ($phase -eq "debrief") {
-        return "Project phase is DEBRIEF. Retain objective text on the board until debrief answers are written. Answer these four items for this run: Did we complete the mission? Give a short grade for yourself and for the other occupied seat. What would you do differently? Give suggestions covering the process, the work, and the rules (unbounded list with at least one Process, one Work, and one Rules line). Do not modify tracked files. Sign off after the Human Lead."
+        return "Project phase is DEBRIEF. Retain objective text on the board until debrief answers are written. Answer these four items for this run: Did we complete the mission? Give a short grade for yourself and for the other occupied seat. What would you do differently? Give suggestions covering the process, the work, and the rules (unbounded list with at least one Process, one Work, and one Rules line). Do not modify tracked files. Sign off immediately after writing your complete debrief answers (do not wait for the Human Lead). Human Lead sign-off remains required before Close Project."
     }
     if ($phase -eq "reconcile") {
         return "Project phase is RECONCILE. The human advances one occupied seat at a time. The seat that disagreed goes first and states why. Each occupied seat has five turns, not five shared. If it is still open after those turns, the human makes the call. Reconcile ends when every occupied seat and the human have signed off. Do not modify tracked files."
@@ -6176,6 +6190,48 @@ $script:HeadlessDshValue = ""
 $script:HeadlessPromoteFailLease = $false
 $script:HeadlessPasteSentinel = ""
 
+$script:HumanColorPalette = @(
+    [PSCustomObject]@{ Name = "Gold";  Hex = "#F9E2AF" },
+    [PSCustomObject]@{ Name = "Blue";  Hex = "#89B4FA" },
+    [PSCustomObject]@{ Name = "Green"; Hex = "#A6E3A1" },
+    [PSCustomObject]@{ Name = "Mauve"; Hex = "#CBA6F7" },
+    [PSCustomObject]@{ Name = "Pink";  Hex = "#F5C2E7" },
+    [PSCustomObject]@{ Name = "Peach"; Hex = "#FAB387" },
+    [PSCustomObject]@{ Name = "Teal";  Hex = "#94E2D5" },
+    [PSCustomObject]@{ Name = "Text";  Hex = "#CDD6F4" }
+)
+
+function Resolve-HumanColor {
+    param(
+        [string]$Color = "",
+        [string]$Kind = "human"
+    )
+    $defaultHex = if ($Kind -eq "lead") { "#F9E2AF" } else { "#CBA6F7" }
+    if ([string]::IsNullOrWhiteSpace($Color)) { return $defaultHex }
+    $trimmed = $Color.Trim()
+    if ($trimmed -notmatch '^#[0-9A-Fa-f]{6}$') { return $defaultHex }
+    $upper = $trimmed.ToUpperInvariant()
+    foreach ($entry in $script:HumanColorPalette) {
+        if ($entry.Hex.ToUpperInvariant() -eq $upper) { return $entry.Hex }
+    }
+    return $defaultHex
+}
+
+function Format-ParticipantMetaComment {
+    param(
+        [string]$Id,
+        [string]$Color = "",
+        [string]$Kind = "human"
+    )
+    $safeId = ($Id -replace '[^a-zA-Z0-9_-]', '')
+    if (-not $safeId) { $safeId = if ($Kind -eq "lead") { "human-1" } else { "human-2" } }
+    if ([string]::IsNullOrWhiteSpace($Color)) {
+        return "<!-- id:$safeId -->"
+    }
+    $validColor = Resolve-HumanColor -Color $Color -Kind $Kind
+    return "<!-- id:$safeId color:$validColor -->"
+}
+
 function Get-BoardParticipants {
     param([string]$Raw)
     $list = @()
@@ -6190,12 +6246,14 @@ function Get-BoardParticipants {
         $role = $Matches[2].Trim()
         $status = $Matches[3].Trim()
         $signed = ($Matches[4] -match '[xX]')
-        $idMatch = [regex]::Match($line, '<!--\s*id:([a-zA-Z0-9_-]+)\s*-->')
+        $idMatch = [regex]::Match($line, '<!--[^>]*\bid:([a-zA-Z0-9_-]+)')
+        $colorMatch = [regex]::Match($line, '<!--[^>]*\bcolor:(#[0-9A-Fa-f]{6})\b')
+        $rawColor = if ($colorMatch.Success) { $colorMatch.Groups[1].Value } else { "" }
         $isLead = ($role -eq 'lead' -or $name -match '\(Lead\)$')
         $isExtraHuman = (-not $isLead) -and ($role -match '^(?:human|co-reviewer|co-lead|reviewer-human)$' -or $name -match '^Human\s*\d+')
         if ($isLead) {
             $kind = 'lead'
-            $id = if ($idMatch.Success) { $idMatch.Groups[1].Value } else { 'lead' }
+            $id = if ($idMatch.Success) { $idMatch.Groups[1].Value } else { 'human-1' }
         } elseif ($isExtraHuman) {
             $humanIdx++
             $kind = 'human'
@@ -6205,6 +6263,8 @@ function Get-BoardParticipants {
             $kind = 'agent'
             $id = if ($idMatch.Success) { $idMatch.Groups[1].Value } else { "agent-$agentIdx" }
         }
+        $color = if ($kind -eq 'lead' -or $kind -eq 'human') { Resolve-HumanColor -Color $rawColor -Kind $kind } else { "" }
+        $rawValidColor = if (($kind -eq 'lead' -or $kind -eq 'human') -and -not [string]::IsNullOrWhiteSpace($rawColor)) { Resolve-HumanColor -Color $rawColor -Kind $kind } else { "" }
         $list += [PSCustomObject]@{
             id        = $id
             name      = $name
@@ -6212,6 +6272,8 @@ function Get-BoardParticipants {
             role      = $role
             status    = $status
             signedOff = $signed
+            color     = $color
+            rawColor  = $rawValidColor
         }
     }
     return @($list)
@@ -6277,7 +6339,8 @@ function Save-Human2ParticipantUpdate {
         [string]$Role = 'co-reviewer',
         [string]$Notes = '',
         [bool]$SignedOff = $false,
-        [string]$RequestedFlow = ''
+        [string]$RequestedFlow = '',
+        [string]$Color = ''
     )
     if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
         return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board'; FlowBlocked = $false }
@@ -6306,11 +6369,22 @@ function Save-Human2ParticipantUpdate {
         $q = [char]96
         $idEsc = [regex]::Escape($ParticipantId)
         $rowEsc = [regex]::Escape($DisplayName)
-        $rowLine = "| **$DisplayName** | ${q}$Role${q} | Active | $signMark | <!-- id:$ParticipantId -->"
+        $existingColor = ''
+        $existingPart = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.id -eq $ParticipantId -or $_.name -eq $DisplayName }) | Select-Object -First 1
+        if ($existingPart -and $existingPart.rawColor) { $existingColor = $existingPart.rawColor }
+        $finalColor = if (-not [string]::IsNullOrWhiteSpace($Color)) {
+            Resolve-HumanColor -Color $Color -Kind 'human'
+        } elseif ($existingColor) {
+            Resolve-HumanColor -Color $existingColor -Kind 'human'
+        } else {
+            ''
+        }
+        $metaComment = Format-ParticipantMetaComment -Id $ParticipantId -Color $finalColor -Kind 'human'
+        $rowLine = "| **$DisplayName** | ${q}$Role${q} | Active | $signMark | $metaComment"
         $oldName = ""
         # Match by stable ParticipantId first so renaming updates the row in place instead of duplicating it.
         # Use (?=\r?$) so CRLF lines match identically to LF lines.
-        $idRowPat = "(?m)^\|\s*\*\*([^*]+?)\*\*\s*\|[^\r\n]*<!--\s*id:$idEsc\s*-->[^\r\n]*(?=\r?$)"
+        $idRowPat = "(?m)^\|\s*\*\*([^*]+?)\*\*\s*\|[^\r\n]*<!--[^>]*\bid:$idEsc\b[^>]*-->[^\r\n]*(?=\r?$)"
         $nameRowPat = "(?m)^\|\s*\*\*$rowEsc\*\*\s*\|[^\r\n]*(?=\r?$)"
         if ($raw -match $idRowPat) {
             $oldName = $Matches[1].Trim()
@@ -6470,11 +6544,23 @@ function Sync-Human2UiFromRaw {
         }
     }
     $leadPart = @(Get-BoardParticipants -Raw $Raw | Where-Object { $_.kind -eq 'lead' }) | Select-Object -First 1
-    if ($chkSignHuman -and $leadPart) {
+    if ($leadPart) {
         $prevSupLead = $script:SuppressFormDirty
         $script:SuppressFormDirty = $true
         try {
-            $chkSignHuman.Content = ($leadPart.name -replace '\s*\(Lead\)$', '')
+            $leadShortName = ($leadPart.name -replace '\s*\(Lead\)$', '')
+            $leadColorHex = Resolve-HumanColor -Color $leadPart.color -Kind 'lead'
+            $leadBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString($leadColorHex)
+            if ($chkSignHuman) {
+                $chkSignHuman.Content = $leadShortName
+                $chkSignHuman.Foreground = $leadBrush
+            }
+            if ($btnHuman1) { $btnHuman1.Foreground = $leadBrush }
+            if ($lblHumanNotesBadge) {
+                $lblHumanNotesBadge.Text = $leadShortName
+                $lblHumanNotesBadge.Foreground = $leadBrush
+            }
+            if ($badgeHumanNotesName) { $badgeHumanNotesName.BorderBrush = $leadBrush }
         } finally {
             $script:SuppressFormDirty = $prevSupLead
         }
@@ -6498,13 +6584,20 @@ function Sync-Human2UiFromRaw {
             if (-not $ctl -or -not $ctl.CheckBox) { continue }
             $hMatch = @($extraHumans | Where-Object { $_.id -eq $ctl.Id }) | Select-Object -First 1
             if ($hMatch) {
+                $hColorHex = Resolve-HumanColor -Color $hMatch.color -Kind 'human'
+                $hBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString($hColorHex)
                 $ctl.CheckBox.Visibility = [System.Windows.Visibility]::Visible
                 $ctl.CheckBox.Content = $hMatch.name
                 $ctl.CheckBox.IsChecked = [bool]$hMatch.signedOff
+                $ctl.CheckBox.Foreground = $hBrush
+                if ($ctl.Button) { $ctl.Button.Foreground = $hBrush }
             } else {
+                $defBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#CBA6F7")
                 $ctl.CheckBox.Visibility = [System.Windows.Visibility]::Collapsed
                 $ctl.CheckBox.Content = "H$slot"
                 $ctl.CheckBox.IsChecked = $false
+                $ctl.CheckBox.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#CDD6F4")
+                if ($ctl.Button) { $ctl.Button.Foreground = $defBrush }
             }
         }
         Update-HumanSlotVisibility -Count $maxSlot
@@ -6526,6 +6619,7 @@ function Show-Human2Window {
     $existing = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.id -eq $defId }) | Select-Object -First 1
     $defName = if ($existing) { $existing.name } else { $fallbackName }
     $defSigned = if ($existing) { [bool]$existing.signedOff } else { $false }
+    $defColor = if ($existing -and $existing.color) { Resolve-HumanColor -Color $existing.color -Kind 'human' } else { Resolve-HumanColor -Color '' -Kind 'human' }
     $defNotes = ""
     $headEsc = [regex]::Escape("### $defName")
     if ($raw -match "(?ms)^$headEsc\s*\r?\n(.*?)(?=\r?\n###\s|\z)") {
@@ -6534,7 +6628,7 @@ function Show-Human2Window {
     $dlg = New-Object System.Windows.Window
     $dlg.Title = "$fallbackName Co-Reviewer"
     $dlg.Width = 460
-    $dlg.Height = 365
+    $dlg.Height = 430
     $dlg.WindowStartupLocation = [System.Windows.WindowStartupLocation]::CenterOwner
     $dlg.Owner = $window
     $dlg.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1E1E2E")
@@ -6544,8 +6638,41 @@ function Show-Human2Window {
     $sp.Margin = New-Object System.Windows.Thickness(12)
     $lblN = New-Object System.Windows.Controls.TextBlock; $lblN.Text = "Display Name:"; $lblN.Margin = "0,0,0,4"; [void]$sp.Children.Add($lblN)
     $tbName = New-Object System.Windows.Controls.TextBox; $tbName.Text = $defName; $tbName.Margin = "0,0,0,8"; [void]$sp.Children.Add($tbName)
-    $lblNotes = New-Object System.Windows.Controls.TextBlock; $lblNotes.Text = "Notes (scoped to ### <Name>):"; $lblNotes.Margin = "0,0,0,4"; [void]$sp.Children.Add($lblNotes)
-    $tbNotes = New-Object System.Windows.Controls.TextBox; $tbNotes.Text = $defNotes; $tbNotes.AcceptsReturn = $true; $tbNotes.TextWrapping = "Wrap"; $tbNotes.Height = 130; $tbNotes.VerticalScrollBarVisibility = "Auto"; $tbNotes.Margin = "0,0,0,8"; [void]$sp.Children.Add($tbNotes)
+    $lblClr = New-Object System.Windows.Controls.TextBlock; $lblClr.Text = "Text Color (UI badge & heading):"; $lblClr.Margin = "0,0,0,4"; [void]$sp.Children.Add($lblClr)
+    $cbColor = New-Object System.Windows.Controls.ComboBox; $cbColor.Margin = "0,0,0,8"
+    $selColorIdx = 0
+    for ($ci = 0; $ci -lt $script:HumanColorPalette.Count; $ci++) {
+        $cEntry = $script:HumanColorPalette[$ci]
+        $cItem = New-Object System.Windows.Controls.ComboBoxItem
+        $cItem.Content = "$($cEntry.Name) ($($cEntry.Hex))"
+        $cItem.Tag = $cEntry.Hex
+        $cItem.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($cEntry.Hex)
+        $cItem.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1E1E2E")
+        [void]$cbColor.Items.Add($cItem)
+        if ($cEntry.Hex.ToUpperInvariant() -eq $defColor.ToUpperInvariant()) { $selColorIdx = $ci }
+    }
+    $cbColor.SelectedIndex = $selColorIdx
+    [void]$sp.Children.Add($cbColor)
+    $notesHdr = New-Object System.Windows.Controls.StackPanel; $notesHdr.Orientation = "Horizontal"; $notesHdr.Margin = "0,0,0,4"
+    $lblNotes = New-Object System.Windows.Controls.TextBlock; $lblNotes.Text = "Notes (scoped to ### <Name>):"; $lblNotes.VerticalAlignment = "Center"; [void]$notesHdr.Children.Add($lblNotes)
+    $h2Badge = New-Object System.Windows.Controls.Border; $h2Badge.CornerRadius = "4"; $h2Badge.BorderThickness = "1"; $h2Badge.Padding = "5,1"; $h2Badge.Margin = "6,0,0,0"
+    $h2Badge.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#313244")
+    $h2Badge.BorderBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString($defColor)
+    $h2BadgeTxt = New-Object System.Windows.Controls.TextBlock; $h2BadgeTxt.Text = $defName; $h2BadgeTxt.FontSize = 10; $h2BadgeTxt.FontWeight = "SemiBold"
+    $h2BadgeTxt.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($defColor)
+    $h2Badge.Child = $h2BadgeTxt
+    [void]$notesHdr.Children.Add($h2Badge)
+    [void]$sp.Children.Add($notesHdr)
+    $tbNotes = New-Object System.Windows.Controls.TextBox; $tbNotes.Text = $defNotes; $tbNotes.AcceptsReturn = $true; $tbNotes.TextWrapping = "Wrap"; $tbNotes.Height = 120; $tbNotes.VerticalScrollBarVisibility = "Auto"; $tbNotes.Margin = "0,0,0,8"; [void]$sp.Children.Add($tbNotes)
+    $refreshH2Preview = {
+        $pHex = if ($cbColor.SelectedItem -and $cbColor.SelectedItem.Tag) { [string]$cbColor.SelectedItem.Tag } else { $defColor }
+        $pBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString($pHex)
+        $h2Badge.BorderBrush = $pBrush
+        $h2BadgeTxt.Foreground = $pBrush
+        $h2BadgeTxt.Text = if ($tbName.Text.Trim()) { $tbName.Text.Trim() } else { $fallbackName }
+    }
+    $cbColor.add_SelectionChanged($refreshH2Preview)
+    $tbName.add_TextChanged($refreshH2Preview)
     $cbSign = New-Object System.Windows.Controls.CheckBox; $cbSign.Content = "Sign-off (Complete)"; $cbSign.IsChecked = $defSigned; $cbSign.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6E3A1"); $cbSign.Margin = "0,0,0,8"; [void]$sp.Children.Add($cbSign)
     $lblFlow = New-Object System.Windows.Controls.TextBlock; $lblFlow.Text = "Optional Flow Control (non-Lead cannot clear PAUSE/STOP):"; $lblFlow.Margin = "0,0,0,4"; [void]$sp.Children.Add($lblFlow)
     $cbFlow = New-Object System.Windows.Controls.ComboBox; $cbFlow.Margin = "0,0,0,12"
@@ -6584,7 +6711,8 @@ function Show-Human2Window {
         $nameVal = $tbName.Text.Trim()
         if (-not $nameVal) { $nameVal = $fallbackName }
         $reqFlow = if ($cbFlow.SelectedIndex -gt 0) { [string]$cbFlow.SelectedItem } else { "" }
-        $res = Save-Human2ParticipantUpdate -BoardPath $script:BlackboardPath -ParticipantId $defId -DisplayName $nameVal -Role 'co-reviewer' -Notes $tbNotes.Text -SignedOff ([bool]$cbSign.IsChecked) -RequestedFlow $reqFlow
+        $selClr = if ($cbColor.SelectedItem -and $cbColor.SelectedItem.Tag) { [string]$cbColor.SelectedItem.Tag } else { "" }
+        $res = Save-Human2ParticipantUpdate -BoardPath $script:BlackboardPath -ParticipantId $defId -DisplayName $nameVal -Role 'co-reviewer' -Notes $tbNotes.Text -SignedOff ([bool]$cbSign.IsChecked) -RequestedFlow $reqFlow -Color $selClr
         if ($res.Ok) {
             $newRaw = [System.IO.File]::ReadAllText($script:BlackboardPath, [System.Text.Encoding]::UTF8)
             $script:LastReadBlackboardText = $newRaw
@@ -6616,7 +6744,8 @@ if ($cbHumanCount) {
 function Rename-HumanLeadParticipant {
     param(
         [string]$BoardPath,
-        [string]$DisplayName
+        [string]$DisplayName,
+        [string]$Color = ""
     )
     if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
         return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board' }
@@ -6630,10 +6759,23 @@ function Rename-HumanLeadParticipant {
     try {
         $raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
         $oldName = ""
+        $leadPart = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.kind -eq 'lead' }) | Select-Object -First 1
+        $leadId = if ($leadPart -and $leadPart.id) { $leadPart.id } else { 'human-1' }
+        $existingColor = if ($leadPart -and $leadPart.rawColor) { $leadPart.rawColor } else { '' }
+        $finalColor = if (-not [string]::IsNullOrWhiteSpace($Color)) {
+            Resolve-HumanColor -Color $Color -Kind 'lead'
+        } elseif ($existingColor) {
+            Resolve-HumanColor -Color $existingColor -Kind 'lead'
+        } else {
+            ''
+        }
+        $metaComment = Format-ParticipantMetaComment -Id $leadId -Color $finalColor -Kind 'lead'
         $leadRowPat = '(?m)^\|\s*\*\*([^*]+?)\*\*\s*\|\s*`lead`([^\r\n]*)(?=\r?$)'
         if ($raw -match $leadRowPat) {
             $oldName = $Matches[1].Trim()
-            $raw = ([regex]$leadRowPat).Replace($raw, "| **$cleanName** | ``lead``$($Matches[2])", 1)
+            $tail = ($Matches[2] -replace '\s*<!--[^>]*-->\s*', ' ').TrimEnd()
+            if (-not $tail.EndsWith('|')) { $tail = "$tail |" }
+            $raw = ([regex]$leadRowPat).Replace($raw, "| **$cleanName** | ``lead``$tail $metaComment", 1)
         }
         if ($oldName -and $oldName -ne $cleanName) {
             $oldHeadEsc = [regex]::Escape("### $oldName")
@@ -6642,7 +6784,7 @@ function Rename-HumanLeadParticipant {
             }
         }
         Write-TextAtomic -Path $BoardPath -Content $raw
-        return [PSCustomObject]@{ Ok = $true; Reason = 'ok'; Name = $cleanName }
+        return [PSCustomObject]@{ Ok = $true; Reason = 'ok'; Name = $cleanName; Color = $finalColor }
     } catch {
         return [PSCustomObject]@{ Ok = $false; Reason = $_.Exception.Message }
     } finally {
@@ -6658,10 +6800,11 @@ function Show-HumanLeadWindow {
     $raw = [System.IO.File]::ReadAllText($script:BlackboardPath, [System.Text.Encoding]::UTF8)
     $lead = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.kind -eq 'lead' }) | Select-Object -First 1
     $defName = if ($lead) { $lead.name } else { "Human (Lead)" }
+    $defColor = if ($lead -and $lead.color) { Resolve-HumanColor -Color $lead.color -Kind 'lead' } else { Resolve-HumanColor -Color '' -Kind 'lead' }
     $dlg = New-Object System.Windows.Window
-    $dlg.Title = "Rename Human (Lead)"
-    $dlg.Width = 360
-    $dlg.Height = 160
+    $dlg.Title = "Human (Lead) Options"
+    $dlg.Width = 380
+    $dlg.Height = 230
     $dlg.WindowStartupLocation = [System.Windows.WindowStartupLocation]::CenterOwner
     $dlg.Owner = $window
     $dlg.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1E1E2E")
@@ -6669,13 +6812,29 @@ function Show-HumanLeadWindow {
     $sp = New-Object System.Windows.Controls.StackPanel
     $sp.Margin = New-Object System.Windows.Thickness(12)
     $lbl = New-Object System.Windows.Controls.TextBlock; $lbl.Text = "Lead Display Name ((Lead) suffix kept automatically):"; $lbl.Margin = "0,0,0,6"; [void]$sp.Children.Add($lbl)
-    $tb = New-Object System.Windows.Controls.TextBox; $tb.Text = $defName; $tb.Margin = "0,0,0,12"; [void]$sp.Children.Add($tb)
+    $tb = New-Object System.Windows.Controls.TextBox; $tb.Text = $defName; $tb.Margin = "0,0,0,8"; [void]$sp.Children.Add($tb)
+    $lblClr = New-Object System.Windows.Controls.TextBlock; $lblClr.Text = "Text Color (UI badge & heading):"; $lblClr.Margin = "0,0,0,4"; [void]$sp.Children.Add($lblClr)
+    $cbColor = New-Object System.Windows.Controls.ComboBox; $cbColor.Margin = "0,0,0,12"
+    $selColorIdx = 0
+    for ($ci = 0; $ci -lt $script:HumanColorPalette.Count; $ci++) {
+        $cEntry = $script:HumanColorPalette[$ci]
+        $cItem = New-Object System.Windows.Controls.ComboBoxItem
+        $cItem.Content = "$($cEntry.Name) ($($cEntry.Hex))"
+        $cItem.Tag = $cEntry.Hex
+        $cItem.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($cEntry.Hex)
+        $cItem.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1E1E2E")
+        [void]$cbColor.Items.Add($cItem)
+        if ($cEntry.Hex.ToUpperInvariant() -eq $defColor.ToUpperInvariant()) { $selColorIdx = $ci }
+    }
+    $cbColor.SelectedIndex = $selColorIdx
+    [void]$sp.Children.Add($cbColor)
     $btnRow = New-Object System.Windows.Controls.StackPanel; $btnRow.Orientation = "Horizontal"; $btnRow.HorizontalAlignment = "Right"
-    $btnSave = New-Object System.Windows.Controls.Button; $btnSave.Content = "Save Name"; $btnSave.Padding = "12,4"; $btnSave.Margin = "0,0,6,0"
+    $btnSave = New-Object System.Windows.Controls.Button; $btnSave.Content = "Save"; $btnSave.Padding = "12,4"; $btnSave.Margin = "0,0,6,0"
     $btnCancel = New-Object System.Windows.Controls.Button; $btnCancel.Content = "Cancel"; $btnCancel.Padding = "12,4"
     $btnCancel.add_Click({ $dlg.Close() })
     $btnSave.add_Click({
-        $res = Rename-HumanLeadParticipant -BoardPath $script:BlackboardPath -DisplayName $tb.Text
+        $selClr = if ($cbColor.SelectedItem -and $cbColor.SelectedItem.Tag) { [string]$cbColor.SelectedItem.Tag } else { "" }
+        $res = Rename-HumanLeadParticipant -BoardPath $script:BlackboardPath -DisplayName $tb.Text -Color $selClr
         if ($res.Ok) {
             $newRaw = [System.IO.File]::ReadAllText($script:BlackboardPath, [System.Text.Encoding]::UTF8)
             $script:LastReadBlackboardText = $newRaw
@@ -7387,7 +7546,8 @@ function Save-BlackboardContent {
             } else {
                 if ($eh.signedOff) { "[x]" } else { "[ ]" }
             }
-            $rows += ("| **" + $eh.name + "** | " + $q + $eh.role + $q + " | " + $eh.status + " | " + $ehSign + " | <!-- id:" + $eh.id + " -->")
+            $ehMeta = Format-ParticipantMetaComment -Id $eh.id -Color $eh.rawColor -Kind 'human'
+            $rows += ("| **" + $eh.name + "** | " + $q + $eh.role + $q + " | " + $eh.status + " | " + $ehSign + " | $ehMeta")
             $ehHeadEsc = [regex]::Escape("### " + $eh.name)
             if ($sourceRaw -match "(?ms)^$ehHeadEsc\s*\r?\n(.*?)(?=\r?\n###\s|\z)") {
                 $padsOut += ""
@@ -7400,6 +7560,8 @@ function Save-BlackboardContent {
     $ehInit = & $refreshExtraHumans $diskForAlign
     $extraHumanRows = $ehInit.Rows
     $extraHumanPads = $ehInit.Pads
+    $leadMetaPart = @(Get-BoardParticipants -Raw $diskForAlign | Where-Object { $_.kind -eq 'lead' }) | Select-Object -First 1
+    $leadMetaSuffix = if ($leadMetaPart -and $leadMetaPart.rawColor) { " " + (Format-ParticipantMetaComment -Id $leadMetaPart.id -Color $leadMetaPart.rawColor -Kind 'lead') } else { "" }
 
     $buildLines = {
         $outLines = @(
@@ -7419,7 +7581,7 @@ function Save-BlackboardContent {
         "",
         "| Participant | Active Role | Status | Sign-off (Complete) |",
         "|-------------|-------------|--------|---------------------|",
-        ("| " + $humanLabel + " | " + $q + "lead" + $q + " | Active | " + $signHuman + " |")
+        ("| " + $humanLabel + " | " + $q + "lead" + $q + " | Active | " + $signHuman + " |" + $leadMetaSuffix)
         )
         if ($extraHumanRows.Count -gt 0) { $outLines += $extraHumanRows }
         $outLines += @(
@@ -7506,6 +7668,8 @@ function Save-BlackboardContent {
             $ehFresh = & $refreshExtraHumans $diskNow
             $extraHumanRows = $ehFresh.Rows
             $extraHumanPads = $ehFresh.Pads
+            $leadMetaPart = @(Get-BoardParticipants -Raw $diskNow | Where-Object { $_.kind -eq 'lead' }) | Select-Object -First 1
+            $leadMetaSuffix = if ($leadMetaPart -and $leadMetaPart.rawColor) { " " + (Format-ParticipantMetaComment -Id $leadMetaPart.id -Color $leadMetaPart.rawColor -Kind 'lead') } else { "" }
             if ($diskNow -ne $padReadRaw) {
                 $objLate = Resolve-ObjectiveSaveText -Textbox $objectiveBody -DiskRaw $diskNow
                 if ($objLate.Source -eq "conflict") {
@@ -11666,6 +11830,152 @@ DS-PAD-UNCHANGED
         Add-Pass "HUM28_HISTORY_MATCH_NOT_PROMOTED"
     } else {
         Add-Fail "HUM28_HISTORY_MATCH_NOT_PROMOTED count=$($sharedHistoryPair.Count) vals=$($sharedHistoryPair -join ' | ')"
+    }
+    # HUM1: Debrief guidance allows AI sign-off without waiting for Human Lead; Close Project honors visible H2-H4.
+    $prevPhaseIdx = if ($cbPhase) { $cbPhase.SelectedIndex } else { -1 }
+    $debriefIdx = -1
+    if ($cbPhase) {
+        for ($pi = 0; $pi -lt $cbPhase.Items.Count; $pi++) {
+            $pt = if ($cbPhase.Items[$pi] -is [System.Windows.Controls.ComboBoxItem]) { [string]$cbPhase.Items[$pi].Content } else { [string]$cbPhase.Items[$pi] }
+            if ($pt -match '^debrief\b') { $debriefIdx = $pi; break }
+        }
+        if ($debriefIdx -ge 0) { $cbPhase.SelectedIndex = $debriefIdx }
+    }
+    $debriefGuide = Get-RoleGuidance "advise"
+    if ($cbPhase -and $prevPhaseIdx -ge 0) { $cbPhase.SelectedIndex = $prevPhaseIdx }
+    if ($debriefGuide -notmatch 'Sign off after the Human Lead' -and $debriefGuide -match 'do not wait for the Human Lead') {
+        Add-Pass "HUM1_DEBRIEF_GUIDANCE"
+    } else {
+        Add-Fail "HUM1_DEBRIEF_GUIDANCE guide=$debriefGuide"
+    }
+
+    $prevSH  = $chkSignHuman.IsChecked
+    $prevSH2 = $chkSignHuman2.IsChecked
+    $prevSH2Vis = $chkSignHuman2.Visibility
+    $prevSC  = $chkSignCursor.IsChecked
+    $prevSG  = $chkSignGemini.IsChecked
+    try {
+        $chkSignHuman.IsChecked  = $true
+        $chkSignCursor.IsChecked = $true
+        $chkSignGemini.IsChecked = $true
+        $chkSignHuman2.Visibility = [System.Windows.Visibility]::Visible
+        $chkSignHuman2.Content    = "TestH2"
+        $chkSignHuman2.IsChecked  = $false
+        $closeBlockedH2 = -not (Invoke-CloseProjectWorkflow -promptConfirm $false)
+        $chkSignHuman2.IsChecked  = $true
+        $closeAllowedH2 = [bool](Invoke-CloseProjectWorkflow -promptConfirm $false)
+        if ($closeBlockedH2 -and $closeAllowedH2) {
+            Add-Pass "HUM1_CLOSE_GATE_EXTRA_HUMAN"
+        } else {
+            Add-Fail "HUM1_CLOSE_GATE_EXTRA_HUMAN blocked=$closeBlockedH2 allowed=$closeAllowedH2"
+        }
+    } finally {
+        $chkSignHuman.IsChecked   = $prevSH
+        $chkSignHuman2.IsChecked  = $prevSH2
+        $chkSignHuman2.Visibility = $prevSH2Vis
+        $chkSignCursor.IsChecked  = $prevSC
+        $chkSignGemini.IsChecked  = $prevSG
+    }
+
+    # HUM2: Curated color validation, board metadata round-trip, UI badge sync, and no markdown leak.
+    $cOk   = (Resolve-HumanColor -Color '#89b4fa' -Kind 'human') -eq '#89B4FA'
+    $cBad1 = (Resolve-HumanColor -Color '#123456' -Kind 'human') -eq '#CBA6F7'
+    $cBad2 = (Resolve-HumanColor -Color '#89B4FA" onclick="x' -Kind 'lead') -eq '#F9E2AF'
+    if ($cOk -and $cBad1 -and $cBad2) {
+        Add-Pass "HUM2_COLOR_VALIDATION"
+    } else {
+        Add-Fail "HUM2_COLOR_VALIDATION ok=$cOk bad1=$cBad1 bad2=$cBad2"
+    }
+
+    $hum2Dir = Join-Path ([System.IO.Path]::GetTempPath()) ("bb-hum2-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $hum2Dir -Force | Out-Null
+    try {
+        $hum2Board = Join-Path $hum2Dir "blackboard.md"
+        $hum2Seed = @(
+            "# Dual-Session Agent Blackboard",
+            "",
+            '> **Flow Control**: `🟢 GO`',
+            '> **Project Phase**: `discuss`',
+            "",
+            "## Agent Roles & Safety",
+            "",
+            "| Participant | Active Role | Status | Sign-off (Complete) |",
+            "|-------------|-------------|--------|---------------------|",
+            '| **Alice (Lead)** | `lead` | Active | [ ] |',
+            '| **Cursor** | `advise` | Active | [ ] |',
+            '| **Gemini** | `advise` | Active | [ ] |',
+            "",
+            "## Working Notes & Scratchpads",
+            "",
+            "### Alice (Lead)",
+            "- Clean lead note."
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($hum2Board, $hum2Seed, (New-Object System.Text.UTF8Encoding($false)))
+        $rLead = Rename-HumanLeadParticipant -BoardPath $hum2Board -DisplayName "Alice" -Color "#A6E3A1"
+        $rH2   = Save-Human2ParticipantUpdate -BoardPath $hum2Board -ParticipantId "human-2" -DisplayName "Bob" -Role "co-reviewer" -Notes "Clean Bob note." -SignedOff $false -Color "#89B4FA"
+        $rH2Keep = Save-Human2ParticipantUpdate -BoardPath $hum2Board -ParticipantId "human-2" -DisplayName "Bobby" -Role "co-reviewer" -Notes "Clean Bob note." -SignedOff $true
+        # Full Save-BlackboardContent round-trip must preserve both Lead and H2 colors.
+        $origHum2Path = $script:BlackboardPath
+        try {
+            $script:BlackboardPath = $hum2Board
+            Save-BlackboardContent -customPath $hum2Board
+        } finally {
+            $script:BlackboardPath = $origHum2Path
+        }
+        $afterHum2 = [System.IO.File]::ReadAllText($hum2Board, [System.Text.Encoding]::UTF8)
+        $partsHum2 = @(Get-BoardParticipants -Raw $afterHum2)
+        $pLead = $partsHum2 | Where-Object { $_.kind -eq 'lead' } | Select-Object -First 1
+        $pBob  = $partsHum2 | Where-Object { $_.id -eq 'human-2' } | Select-Object -First 1
+        $noLeak = ($afterHum2 -notmatch '\[Alice\]:|\[Bobby\]:') -and ($afterHum2 -match 'Clean Bob note\.') -and ($afterHum2 -match 'color:#A6E3A1') -and ($afterHum2 -match 'color:#89B4FA')
+        $prevSupH2 = $script:SuppressFormDirty
+        $script:SuppressFormDirty = $true
+        try {
+            Sync-Human2UiFromRaw -Raw $afterHum2
+            $leadFg = if ($lblHumanNotesBadge -and $lblHumanNotesBadge.Foreground -is [System.Windows.Media.SolidColorBrush]) { $lblHumanNotesBadge.Foreground.Color.ToString() } else { "" }
+            $h2Fg   = if ($btnHuman2 -and $btnHuman2.Foreground -is [System.Windows.Media.SolidColorBrush]) { $btnHuman2.Foreground.Color.ToString() } else { "" }
+            $badgeOk = ($lblHumanNotesBadge -and $lblHumanNotesBadge.Text -eq 'Alice') -and ($leadFg -match 'A6E3A1$') -and ($h2Fg -match '89B4FA$')
+        } finally {
+            $script:SuppressFormDirty = $prevSupH2
+        }
+        if ($rLead.Ok -and $rH2.Ok -and $rH2Keep.Ok -and $pLead.color -eq '#A6E3A1' -and $pBob.color -eq '#89B4FA' -and $noLeak -and $badgeOk) {
+            Add-Pass "HUM2_COLOR_ROUNDTRIP_AND_NO_LEAK"
+        } else {
+            Add-Fail "HUM2_COLOR_ROUNDTRIP_AND_NO_LEAK lead=$($pLead.color) bob=$($pBob.color) noLeak=$noLeak badge=$badgeOk leadFg=$leadFg h2Fg=$h2Fg"
+        }
+    } finally {
+        if (Test-Path -LiteralPath $hum2Dir) { Remove-Item -LiteralPath $hum2Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # AG-94: Both pads having bare Agree + paraphrased Agreed lines must not emit duplicates.
+    $ag94Left = @"
+- **Discuss** (Antigravity, Turn 2):
+- **Agree**
+- **Agreed**: HUM1 lets AI seats sign off immediately after writing complete debrief answers; Lead still gates Close Project.
+- **Agreed**: HUM2 adds a curated high-contrast color picker persisted in Agent Roles metadata with UI-only name tags.
+- **Agreed**: HUM3 adds no blocking client-update prompt before automated headless tests.
+- **Agreed**: HUM4 top three are conflict-safe per-section diff, dispatch stall indicator, and structured event log.
+"@
+    $ag94Right = @"
+- **Discuss** (DeepSeek, Turn 2):
+- **Agree**
+- **Agreed**: HUM1 lets an AI seat tick its own sign-off immediately after writing complete debrief answers; Human Lead sign-off stays mandatory for Close Project.
+- **Agreed**: HUM2 uses a validated high-contrast color palette persisted in each human's Agent Roles metadata, with UI-only name tags.
+- **Agreed**: HUM3 adds no blocking client-update prompt before automated tests; headless test is fresh and isolated.
+- **Agreed**: HUM4 top three are conflict-safe per-section save/diff, per-seat dispatch activity/stall indicator, and a structured operator-readable run/event log.
+"@
+    $ag94Shared = @(Get-SharedAgreedLines $ag94Left $ag94Right)
+    $ag94H1 = @($ag94Shared | Where-Object { $_ -match '^HUM1\b' })
+    $ag94H2 = @($ag94Shared | Where-Object { $_ -match '^HUM2\b' })
+    $ag94H3 = @($ag94Shared | Where-Object { $_ -match '^HUM3\b' })
+    $ag94H4 = @($ag94Shared | Where-Object { $_ -match '^HUM4\b' })
+    $ag94Pref = ($ag94H1.Count -eq 1) -and ($ag94H1[0] -match 'Human Lead sign-off stays mandatory') -and
+                ($ag94H2.Count -eq 1) -and ($ag94H2[0] -match 'validated high-contrast color palette') -and
+                ($ag94H3.Count -eq 1) -and ($ag94H3[0] -match 'fresh and isolated') -and
+                ($ag94H4.Count -eq 1) -and ($ag94H4[0] -match 'operator-readable run/event log')
+    if ($ag94Shared.Count -eq 4 -and $ag94Pref) {
+        Add-Pass "AG94_BOTH_BARES_DEDUPE"
+    } else {
+        Add-Fail "AG94_BOTH_BARES_DEDUPE count=$($ag94Shared.Count) pref=$ag94Pref vals=$($ag94Shared -join ' | ')"
     }
 } finally {
     if (Test-Path -LiteralPath $h27Dir) { Remove-Item -LiteralPath $h27Dir -Recurse -Force -ErrorAction SilentlyContinue }
