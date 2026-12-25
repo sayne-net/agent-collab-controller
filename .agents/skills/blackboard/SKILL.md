@@ -14,6 +14,8 @@ Use this skill when collaborating via the ephemeral blackboard (`.ai/blackboard.
 4. **No shadow project boards**: Do **not** create extraneous tracking files (`TASKS.md`, `ARCHITECTURE.md`, `AI_COLLAB.md`).
 5. **Constructive Pushback**: You are allowed and encouraged to push back on technical, architectural, or safety risks proposed by the Human Lead or the other agent. Record full reasoning in your scratchpad first, and summarize in a single concise line in chat.
 6. **Results-Only Chat**: Keep chat responses short, focused on final outcomes and actions. Deep reasoning, tables, and working notes belong in `.ai/blackboard.md`.
+7. **Serialized marker/token changes (HUM28)**: When changing any board marker, HTML comment token (e.g. `<!-- id:... -->`), or role-row format, grep and update every parser, writer, rewriter, and deleter regex in the same commit, with round-trip and removal tests.
+8. **Positive allowlist for non-Lead UI guards (HUM27/HUM28)**: Keep read-only and non-Lead UI states driven by one shared XAML-inventory-driven, default-deny positive allowlist consumed by both runtime guards and tests — never a manual blacklist.
 
 ## Standard Dual-Session Roles
 

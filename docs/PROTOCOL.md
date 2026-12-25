@@ -86,6 +86,13 @@ The Kickoff panel includes an **⇄ Auto-Switch** checkbox (`chkAutoSwitchSeat`,
 
 Agents must only modify bytes under their own `### <Seat> Scratchpad` heading (plus their own `Sign-off (Complete)` cell when closing) and must preserve the file's existing line endings (`CRLF` vs `LF`). **Rendered-identical reformatting of untouched sections or EOL conversion across the file is still a violation.** Use `pwsh .\scripts\board-append.ps1 -Seat "<Seat>" -Text "..." -Verify` as the sanctioned way to append a scratchpad note.
 
+### Serialization & UI Guard Rules (HUM28)
+
+1. **Regex-consumer audit for serialized markers/tokens**: Whenever changing any serialized board marker, HTML comment token (for example `<!-- id:... -->`), or role-row format, grep and update **every** parser, writer, rewriter, and deleter regex in the same commit, and include both a round-trip test and a removal test.
+2. **Inventory-driven positive allowlist for non-Lead guards**: Authorization and read-only UI states (`human`, `unset`, `stale`) must use one shared XAML-inventory-driven, default-deny positive allowlist consumed by both `Apply-ClientIdentityUiState` and automated tests — never a manual blacklist. Every new interactive control must be classified explicitly and defaults to disabled when unclassified.
+3. **Local identity trust boundary**: `myHumanIds` in local `$HOME\.blackboard\config.json` is a self-asserted convenience guard against accidental edits, not authentication or access control. Cross-client identity/join UX changes require an isolated two-profile GUI check alongside headless tests.
+4. **HUM4 ordered roadmap**: (1) conflict-safe per-section save/diff modal, (2) per-seat dispatch activity/stall indicator, (3) structured operator-readable run/event log.
+
 ### Pushback & Chat Brevity
 
 1. **Constructive Pushback**: Agents are permitted to push back against the Lead when technical correctness or project safety is at stake. Put the full argument and justification into your scratchpad note first, then output at most one concise line in chat summarizing the pushback.

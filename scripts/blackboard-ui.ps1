@@ -673,6 +673,20 @@ function Get-LocalIdentityBoardKey {
     return $norm.Trim().ToLowerInvariant()
 }
 
+function Get-OrCreateLocalClientId {
+    $cfg = Get-UserBlackboardConfig
+    if ($cfg -and $cfg.PSObject.Properties['clientId'] -and $cfg.clientId) {
+        $existing = ([string]$cfg.clientId).Trim()
+        if ($existing -match '^cli-[a-zA-Z0-9]{8,}$') { return $existing }
+    }
+    $newId = "cli-" + [guid]::NewGuid().ToString("N").Substring(0, 12)
+    if ($cfg) {
+        $cfg | Add-Member -NotePropertyName "clientId" -NotePropertyValue $newId -Force
+        Save-UserBlackboardConfig -Config $cfg
+    }
+    return $newId
+}
+
 function Get-LocalHumanIdentity {
     param([string]$BoardPath = $script:BlackboardPath)
     $key = Get-LocalIdentityBoardKey -BoardPath $BoardPath
@@ -6969,6 +6983,116 @@ function Resolve-ActiveClientIdentity {
     return [PSCustomObject]@{ State = $actor; Id = $match.id; Name = $match.name; Color = $clr; ActorKind = $actor }
 }
 
+$script:MaxPendingJoinRequests = 8
+$script:MaxJoinRequestHistory  = 20
+$script:LastSeenPendingJoinRequestIds = @{}
+$script:JoinToastFireCount = 0
+$script:LastJoinToastMessage = ""
+
+function Get-MainWindowInteractiveControlNames {
+    $types = @('Button', 'TextBox', 'ComboBox', 'CheckBox', 'RadioButton', 'ToggleButton')
+    $names = [System.Collections.Generic.List[string]]::new()
+    if ($xaml -and $xaml.DocumentElement) {
+        foreach ($node in $xaml.SelectNodes("//*[@Name]")) {
+            if ($types -contains $node.LocalName) {
+                $n = [string]$node.GetAttribute('Name')
+                if ($n -and -not $names.Contains($n)) { [void]$names.Add($n) }
+            }
+        }
+    }
+    return @($names | Sort-Object)
+}
+
+function Get-ClientIdentityControlPolicy {
+    # Single shared source of truth consumed by BOTH Apply-ClientIdentityUiState and headless tests.
+    # Buckets:
+    #   always_safe_readonly   - zero shared-board writes, zero external dispatches (enabled in all states)
+    #   local_ui_only          - local-only view/layout/app-maintenance prefs (enabled in all states)
+    #   human_slot_or_escalate - Lead: all; Human (H2-H4): own btnHumanN/chkSignHumanN + rbPause/rbStop; unset/stale: disabled
+    #   lead_only              - board writes, roles, dispatches, promotions, reprompts, issues, presets, reset, close, join approval
+    return @{
+        # always_safe_readonly (7)
+        btnClientIdentity      = 'always_safe_readonly'
+        btnReloadBoard         = 'always_safe_readonly'
+        btnOpenHistory         = 'always_safe_readonly'
+        btnStats               = 'always_safe_readonly'
+        btnViewCompare         = 'always_safe_readonly'
+        btnViewDiff            = 'always_safe_readonly'
+        btnViewText            = 'always_safe_readonly'
+        # local_ui_only (11)
+        btnRelaunch            = 'local_ui_only'
+        btnUpdateController    = 'local_ui_only'
+        btnSwitchBoard         = 'local_ui_only'
+        btnSwitchBoardSource   = 'local_ui_only'
+        cbRecentBoards         = 'local_ui_only'
+        chkAudioCue            = 'local_ui_only'
+        chkEnableTooltips      = 'local_ui_only'
+        chkShowAlignment       = 'local_ui_only'
+        chkShowNotes           = 'local_ui_only'
+        chkShowObjective       = 'local_ui_only'
+        chkShowResponses       = 'local_ui_only'
+        # human_slot_or_escalate (8)
+        btnHuman2              = 'human_slot_or_escalate'
+        btnHuman3              = 'human_slot_or_escalate'
+        btnHuman4              = 'human_slot_or_escalate'
+        chkSignHuman2          = 'human_slot_or_escalate'
+        chkSignHuman3          = 'human_slot_or_escalate'
+        chkSignHuman4          = 'human_slot_or_escalate'
+        rbPause                = 'human_slot_or_escalate'
+        rbStop                 = 'human_slot_or_escalate'
+        # lead_only (49)
+        btnAdoptFolder         = 'lead_only'
+        btnApply               = 'lead_only'
+        btnCloseProject        = 'lead_only'
+        btnCompareNotes        = 'lead_only'
+        btnCopyKickoffPrompt   = 'lead_only'
+        btnDemoteCode          = 'lead_only'
+        btnFetchIssue          = 'lead_only'
+        btnHuman1              = 'lead_only'
+        btnJoinRequests        = 'lead_only'
+        btnNewBoard            = 'lead_only'
+        btnNewIssue            = 'lead_only'
+        btnPromoteCode         = 'lead_only'
+        btnPromoteNotes        = 'lead_only'
+        btnPromoteSeat1        = 'lead_only'
+        btnPromoteSeat2        = 'lead_only'
+        btnRepromptBoth        = 'lead_only'
+        btnRepromptCursor      = 'lead_only'
+        btnRepromptGemini      = 'lead_only'
+        btnReset               = 'lead_only'
+        btnSendKickoffPrompt   = 'lead_only'
+        btnSubmitNoteItem      = 'lead_only'
+        btnSubmitObjectiveItem = 'lead_only'
+        cbAutoStepMode         = 'lead_only'
+        cbCursorRole           = 'lead_only'
+        cbGeminiRole           = 'lead_only'
+        cbHumanCount           = 'lead_only'
+        cbImplementMode        = 'lead_only'
+        cbKickoffTarget        = 'lead_only'
+        cbPhase                = 'lead_only'
+        cbPresets              = 'lead_only'
+        cbSeat1Client          = 'lead_only'
+        cbSeat2Client          = 'lead_only'
+        chkAutoSwitchSeat      = 'lead_only'
+        chkDryRunKickoff       = 'lead_only'
+        chkGateSeat1           = 'lead_only'
+        chkGateSeat2           = 'lead_only'
+        chkNewChatKickoff      = 'lead_only'
+        chkSignCursor          = 'lead_only'
+        chkSignGemini          = 'lead_only'
+        chkSignHuman           = 'lead_only'
+        rbGo                   = 'lead_only'
+        txtAlignment           = 'lead_only'
+        txtBugs                = 'lead_only'
+        txtHumanNotes          = 'lead_only'
+        txtIssueNum            = 'lead_only'
+        txtItemCode            = 'lead_only'
+        txtNewNoteItem         = 'lead_only'
+        txtNewObjectiveItem    = 'lead_only'
+        txtPrompt              = 'lead_only'
+    }
+}
+
 function Apply-ClientIdentityUiState {
     param($Identity)
     if (-not $Identity) { $Identity = [PSCustomObject]@{ State = 'unset'; Id = ''; Name = ''; Color = '#F9E2AF'; ActorKind = 'none' } }
@@ -7003,35 +7127,35 @@ function Apply-ClientIdentityUiState {
                 $btnClientIdentity.BorderBrush = $b
             }
         }
-        $btnClientIdentity.IsEnabled = $true
     }
+    $policy = Get-ClientIdentityControlPolicy
+    $inventory = Get-MainWindowInteractiveControlNames
     $allowLead = ($Identity.State -eq 'lead')
-    $leadControls = @(
-        $txtPrompt, $txtNewObjectiveItem, $btnSubmitObjectiveItem,
-        $txtAlignment, $btnPromoteCode, $btnDemoteCode,
-        $txtBugs, $txtIssueNum, $btnNewIssue,
-        $txtHumanNotes, $txtNewNoteItem, $btnSubmitNoteItem, $btnPromoteNotes,
-        $btnHuman1, $btnCloseProject, $btnApply, $btnReset, $btnApplyPreset, $cbHumanCount,
-        $btnSendKickoffPrompt, $btnCopyKickoffPrompt, $btnCompareNotes,
-        $btnNewBoard, $btnAdoptFolder,
-        $rbGo, $cbCursorRole, $cbGeminiRole, $chkGateSeat1, $chkGateSeat2, $cbAutoStepMode,
-        $chkSignHuman, $chkSignCursor, $chkSignGemini, $btnJoinRequests
-    )
-    foreach ($ctl in $leadControls) {
-        if ($ctl) { $ctl.IsEnabled = $allowLead }
-    }
-    # Restrict H2-H4 controls: Lead may manage all slots; a co-reviewer may only edit/sign their own slot; stale/unset locks all.
-    foreach ($slot in 2..4) {
-        $ctlInfo = Get-HumanControlSlot -Slot $slot
-        if (-not $ctlInfo) { continue }
-        $allowThisSlot = $allowLead -or ($Identity.State -eq 'human' -and $Identity.Id -eq $ctlInfo.Id)
-        if ($ctlInfo.Button)   { $ctlInfo.Button.IsEnabled   = $allowThisSlot }
-        if ($ctlInfo.CheckBox) { $ctlInfo.CheckBox.IsEnabled = $allowThisSlot }
-    }
-    # H2-H4 co-reviewers may still escalate to PAUSE/STOP; stale/unset fails closed to read-only.
     $allowEscalate = ($Identity.State -eq 'lead' -or $Identity.State -eq 'human')
-    if ($rbPause) { $rbPause.IsEnabled = $allowEscalate }
-    if ($rbStop)  { $rbStop.IsEnabled  = $allowEscalate }
+    # Default-deny: disable every inventoried interactive control first, then re-enable strictly via policy grants.
+    foreach ($name in $inventory) {
+        $ctl = if ($window) { $window.FindName($name) } else { $null }
+        if (-not $ctl) { continue }
+        $ctl.IsEnabled = $false
+        $bucket = if ($policy.ContainsKey($name)) { $policy[$name] } else { 'unknown' }
+        switch ($bucket) {
+            'always_safe_readonly' { $ctl.IsEnabled = $true }
+            'local_ui_only'        { $ctl.IsEnabled = $true }
+            'lead_only'            { $ctl.IsEnabled = $allowLead }
+            'human_slot_or_escalate' {
+                if ($name -eq 'rbPause' -or $name -eq 'rbStop') {
+                    $ctl.IsEnabled = $allowEscalate
+                } elseif ($name -match '^(?:btnHuman|chkSignHuman)([2-4])$') {
+                    $slotId = "human-$($Matches[1])"
+                    $ctl.IsEnabled = $allowLead -or ($Identity.State -eq 'human' -and $Identity.Id -eq $slotId)
+                }
+            }
+            default {
+                # Unknown/unclassified control fails closed (stays disabled for non-Lead/unset/stale).
+                $ctl.IsEnabled = $false
+            }
+        }
+    }
 }
 
 function Get-JoinRequestsPath {
@@ -7104,37 +7228,63 @@ function Submit-JoinRequest {
     param(
         [string]$BoardPath = $script:BlackboardPath,
         [string]$DisplayName,
-        [string]$Color = ""
+        [string]$Color = "",
+        [string]$ClientId = ""
     )
     if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
-        return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board'; RequestId = '' }
+        return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board'; RequestId = ''; SupersededCount = 0 }
     }
     $cleanName = Format-SafeJoinName -RawName $DisplayName
     if (-not $cleanName) {
-        return [PSCustomObject]@{ Ok = $false; Reason = 'empty_name'; RequestId = '' }
+        return [PSCustomObject]@{ Ok = $false; Reason = 'empty_name'; RequestId = ''; SupersededCount = 0 }
     }
+    $cleanClientId = ($ClientId -replace '[^a-zA-Z0-9_-]', '')
     $validColor = Resolve-HumanColor -Color $Color -Kind 'human'
     if (-not (Lock-BoardLease -BoardPath $BoardPath -Seat 'join-request')) {
-        return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy'; RequestId = '' }
+        return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy'; RequestId = ''; SupersededCount = 0 }
     }
     try {
         $path = Get-JoinRequestsPath -BoardPath $BoardPath
         $reqs = @(Get-JoinRequests -BoardPath $BoardPath)
+        $nowStr = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+        $supersededCount = 0
+        if ($cleanClientId) {
+            foreach ($r in $reqs) {
+                $rCid = if ($r.PSObject.Properties['clientId']) { [string]$r.clientId } else { '' }
+                if ($r.status -eq 'pending' -and $rCid -eq $cleanClientId) {
+                    $r.status = 'superseded'
+                    $r | Add-Member -NotePropertyName "resolvedAt" -NotePropertyValue $nowStr -Force
+                    $supersededCount++
+                }
+            }
+        }
+        $pendingCount = @($reqs | Where-Object { $_.status -eq 'pending' }).Count
+        if ($pendingCount -ge $script:MaxPendingJoinRequests) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'pending_limit'; RequestId = ''; SupersededCount = $supersededCount }
+        }
         $reqId = "jr-" + [guid]::NewGuid().ToString("N").Substring(0, 8)
         $entry = [PSCustomObject]@{
             id          = $reqId
+            clientId    = $cleanClientId
             name        = $cleanName
             color       = $validColor
             status      = 'pending'
             assignedId  = ''
-            requestedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+            requestedAt = $nowStr
         }
         $reqs += $entry
-        $payload = [PSCustomObject]@{ requests = @($reqs) } | ConvertTo-Json -Depth 6
+        # Bound history: keep all pending entries plus the most recent N resolved entries.
+        $keepPending  = @($reqs | Where-Object { $_.status -eq 'pending' })
+        $keepResolved = @($reqs | Where-Object { $_.status -ne 'pending' })
+        if ($keepResolved.Count -gt $script:MaxJoinRequestHistory) {
+            $keepResolved = @($keepResolved | Select-Object -Last $script:MaxJoinRequestHistory)
+        }
+        $bounded = @($keepResolved) + @($keepPending)
+        $payload = [PSCustomObject]@{ requests = @($bounded) } | ConvertTo-Json -Depth 6
         Write-TextAtomic -Path $path -Content $payload
-        return [PSCustomObject]@{ Ok = $true; Reason = 'ok'; RequestId = $reqId; Name = $cleanName; Color = $validColor }
+        return [PSCustomObject]@{ Ok = $true; Reason = 'ok'; RequestId = $reqId; Name = $cleanName; Color = $validColor; SupersededCount = $supersededCount }
     } catch {
-        return [PSCustomObject]@{ Ok = $false; Reason = $_.Exception.Message; RequestId = '' }
+        return [PSCustomObject]@{ Ok = $false; Reason = $_.Exception.Message; RequestId = ''; SupersededCount = 0 }
     } finally {
         Unlock-BoardLease -BoardPath $BoardPath
     }
@@ -7228,6 +7378,56 @@ function Deny-JoinRequest {
     }
 }
 
+function Show-JoinRequestToast {
+    param(
+        [int]$Count,
+        [string[]]$Names = @()
+    )
+    $nameList = ($Names | Where-Object { $_ }) -join ", "
+    $msg = if ($Count -eq 1 -and $nameList) {
+        "New join request from $nameList. Click Join ($Count) to review."
+    } elseif ($nameList) {
+        "$Count pending join requests ($nameList). Click Join ($Count) to review."
+    } else {
+        "$Count pending join requests. Click Join ($Count) to review."
+    }
+    $script:JoinToastFireCount++
+    $script:LastJoinToastMessage = $msg
+    if ($txtStatus) { $txtStatus.Text = $msg }
+    if ($script:HeadlessTest) { return }
+    try {
+        [System.Media.SystemSounds]::Asterisk.Play()
+    } catch {}
+    if ($window -and $window.IsVisible) {
+        try {
+            $toast = New-Object System.Windows.Window
+            $toast.Title = "Join Request"
+            $toast.Width = 340
+            $toast.Height = 84
+            $toast.WindowStyle = [System.Windows.WindowStyle]::ToolWindow
+            $toast.Topmost = $true
+            $toast.ShowActivated = $false
+            $toast.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#313244")
+            $toast.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#F9E2AF")
+            $tb = New-Object System.Windows.Controls.TextBlock
+            $tb.Text = $msg
+            $tb.TextWrapping = "Wrap"
+            $tb.Margin = New-Object System.Windows.Thickness(12, 10, 12, 10)
+            $toast.Content = $tb
+            $toast.Left = $window.Left + [Math]::Max(16, ($window.Width - $toast.Width - 20))
+            $toast.Top  = $window.Top + 44
+            $tTimer = New-Object System.Windows.Threading.DispatcherTimer
+            $tTimer.Interval = [TimeSpan]::FromSeconds(5)
+            $tTimer.add_Tick({
+                $tTimer.Stop()
+                try { $toast.Close() } catch {}
+            }.GetNewClosure())
+            $toast.Show()
+            $tTimer.Start()
+        } catch {}
+    }
+}
+
 function Sync-JoinRequestsUi {
     param([string]$BoardPath = $script:BlackboardPath)
     if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) { return }
@@ -7250,12 +7450,24 @@ function Sync-JoinRequestsUi {
     if ($btnJoinRequests) {
         $pending = @(Get-PendingJoinRequests -BoardPath $BoardPath)
         $isLeadNow = ($script:ActiveClientIdentity -and $script:ActiveClientIdentity.State -eq 'lead')
+        $boardKey = Get-LocalIdentityBoardKey -BoardPath $BoardPath
         if ($pending.Count -gt 0 -and $isLeadNow) {
             $btnJoinRequests.Content = "📨 Join ($($pending.Count))"
             $btnJoinRequests.Visibility = [System.Windows.Visibility]::Visible
             $btnJoinRequests.IsEnabled = $true
+            $prevIds = if ($boardKey -and $script:LastSeenPendingJoinRequestIds.ContainsKey($boardKey)) {
+                @($script:LastSeenPendingJoinRequestIds[$boardKey])
+            } else { @() }
+            $curIds = @($pending | ForEach-Object { [string]$_.id })
+            $newOnes = @($pending | Where-Object { $prevIds -notcontains [string]$_.id })
+            if ($newOnes.Count -gt 0) {
+                $newNames = @($newOnes | ForEach-Object { [string]$_.name })
+                Show-JoinRequestToast -Count $pending.Count -Names $newNames
+            }
+            if ($boardKey) { $script:LastSeenPendingJoinRequestIds[$boardKey] = $curIds }
         } else {
             $btnJoinRequests.Visibility = [System.Windows.Visibility]::Collapsed
+            if ($boardKey) { $script:LastSeenPendingJoinRequestIds[$boardKey] = @() }
         }
     }
 }
@@ -7426,7 +7638,7 @@ function Show-ClientIdentityChooser {
     $btnReqJoin = New-Object System.Windows.Controls.Button; $btnReqJoin.Content = "Request to Join"; $btnReqJoin.Padding = "12,4"; $btnReqJoin.HorizontalAlignment = "Right"
     $btnReqJoin.add_Click({
         $jrClr = if ($cbJrClr.SelectedItem -and $cbJrClr.SelectedItem.Tag) { [string]$cbJrClr.SelectedItem.Tag } else { "#89B4FA" }
-        $jrRes = Submit-JoinRequest -BoardPath $BoardPath -DisplayName $tbJrName.Text -Color $jrClr
+        $jrRes = Submit-JoinRequest -BoardPath $BoardPath -DisplayName $tbJrName.Text -Color $jrClr -ClientId (Get-OrCreateLocalClientId)
         if ($jrRes.Ok) {
             Save-LocalPendingJoinRequest -BoardPath $BoardPath -RequestId $jrRes.RequestId
             if ($txtStatus) { $txtStatus.Text = "Join request sent for $($jrRes.Name). Waiting for Lead approval." }
@@ -12771,6 +12983,88 @@ DS-PAD-UNCHANGED
             Add-Pass "HUM26_REMOVE_ATOMIC_SANITIZE_AND_SOLO"
         } else {
             Add-Fail "HUM26_REMOVE_ATOMIC_SANITIZE_AND_SOLO dup=$($dupApp.Reason) safe=$($safeJr.Name) rm=$($rmAlex.Ok)/$($rmMiss.Ok) gone=$alexGone solo=$soloBtnsHidden"
+        }
+
+        # HUM27: Shared XAML-inventory default-deny allowlist & 5-state IsEnabled assertions.
+        $invNames = @(Get-MainWindowInteractiveControlNames)
+        $pol = Get-ClientIdentityControlPolicy
+        $unclassified = @($invNames | Where-Object { -not $pol.ContainsKey($_) })
+        $mustBeLead = @('btnRepromptCursor','btnRepromptGemini','btnRepromptBoth','btnPromoteSeat1','btnPromoteSeat2','cbPhase','cbPresets')
+        $leadClassOk = (@($mustBeLead | Where-Object { $pol[$_] -ne 'lead_only' }).Count -eq 0)
+        $stateMismatches = [System.Collections.Generic.List[string]]::new()
+        $testStates = @(
+            [PSCustomObject]@{ Label='lead';   Id=[PSCustomObject]@{ State='lead';  Id='human-1'; Name='Steven (Lead)'; Color='#F9E2AF'; ActorKind='lead' } },
+            [PSCustomObject]@{ Label='human2'; Id=[PSCustomObject]@{ State='human'; Id='human-2'; Name='nick';          Color='#89B4FA'; ActorKind='human' } },
+            [PSCustomObject]@{ Label='human3'; Id=[PSCustomObject]@{ State='human'; Id='human-3'; Name='alex';          Color='#F5C2E7'; ActorKind='human' } },
+            [PSCustomObject]@{ Label='unset';  Id=[PSCustomObject]@{ State='unset'; Id='';        Name='';              Color='#F9E2AF'; ActorKind='none' } },
+            [PSCustomObject]@{ Label='stale';  Id=[PSCustomObject]@{ State='stale'; Id='human-9'; Name='';              Color='#F38BA8'; ActorKind='none' } }
+        )
+        foreach ($st in $testStates) {
+            Apply-ClientIdentityUiState -Identity $st.Id
+            foreach ($n in $invNames) {
+                $ctl = $window.FindName($n)
+                if (-not $ctl) { continue }
+                $bucket = if ($pol.ContainsKey($n)) { $pol[$n] } else { 'unknown' }
+                $expected = switch ($bucket) {
+                    'always_safe_readonly' { $true }
+                    'local_ui_only'        { $true }
+                    'lead_only'            { ($st.Id.State -eq 'lead') }
+                    'human_slot_or_escalate' {
+                        if ($n -eq 'rbPause' -or $n -eq 'rbStop') {
+                            ($st.Id.State -eq 'lead' -or $st.Id.State -eq 'human')
+                        } elseif ($n -match '^(?:btnHuman|chkSignHuman)([2-4])$') {
+                            ($st.Id.State -eq 'lead') -or ($st.Id.State -eq 'human' -and $st.Id.Id -eq "human-$($Matches[1])")
+                        } else { $false }
+                    }
+                    default { $false }
+                }
+                if ([bool]$ctl.IsEnabled -ne [bool]$expected) {
+                    [void]$stateMismatches.Add("$($st.Label):$n=$($ctl.IsEnabled)/exp=$expected")
+                }
+            }
+        }
+        if ($invNames.Count -ge 70 -and $unclassified.Count -eq 0 -and $leadClassOk -and $stateMismatches.Count -eq 0) {
+            Add-Pass "HUM27_CONTROL_INVENTORY_ALLOWLIST"
+        } else {
+            Add-Fail "HUM27_CONTROL_INVENTORY_ALLOWLIST inv=$($invNames.Count) unclass=$($unclassified -join ',') leadClass=$leadClassOk mis=$($stateMismatches -join ';')"
+        }
+
+        # HUM28: Join-request per-client supersede/dedupe, pending cap, bounded history, and transition-only Lead toast.
+        $j28Dir = Join-Path $hum18Dir "hum28-jr"; New-Item -ItemType Directory -Path $j28Dir -Force | Out-Null
+        $j28Board = Join-Path $j28Dir "blackboard.md"
+        [System.IO.File]::WriteAllText($j28Board, $h18Seed, [System.Text.Encoding]::UTF8)
+        $rA1 = Submit-JoinRequest -BoardPath $j28Board -DisplayName "ClientA-Old" -Color "#89B4FA" -ClientId "cli-aaaaaaaaaaaa"
+        $rA2 = Submit-JoinRequest -BoardPath $j28Board -DisplayName "ClientA-New" -Color "#A6E3A1" -ClientId "cli-aaaaaaaaaaaa"
+        $allAfterA = @(Get-JoinRequests -BoardPath $j28Board)
+        $pendAfterA = @(Get-PendingJoinRequests -BoardPath $j28Board)
+        $a1Row = @($allAfterA | Where-Object { $_.id -eq $rA1.RequestId }) | Select-Object -First 1
+        # Fill remaining pending slots up to $script:MaxPendingJoinRequests, verify next unique client hits pending_limit.
+        $capHit = $false
+        for ($k = 2; $k -le ($script:MaxPendingJoinRequests + 1); $k++) {
+            $rk = Submit-JoinRequest -BoardPath $j28Board -DisplayName "User$k" -Color "#CDD6F4" -ClientId ("cli-{0:D12}" -f $k)
+            if (-not $rk.Ok -and $rk.Reason -eq 'pending_limit') { $capHit = $true }
+        }
+        # Bound history: exceed MaxJoinRequestHistory with repeated supersedes from one client.
+        for ($h = 1; $h -le ($script:MaxJoinRequestHistory + 5); $h++) {
+            [void](Submit-JoinRequest -BoardPath $j28Board -DisplayName "Hist$h" -Color "#F5C2E7" -ClientId "cli-aaaaaaaaaaaa")
+        }
+        $resolvedAfter = @(Get-JoinRequests -BoardPath $j28Board | Where-Object { $_.status -ne 'pending' })
+        # Transition-only Lead toast: fires once on arrival, NOT on repeat sync tick.
+        Apply-ClientIdentityUiState -Identity ([PSCustomObject]@{ State='lead'; Id='human-1'; Name='Steven (Lead)'; Color='#F9E2AF'; ActorKind='lead' })
+        $script:LastSeenPendingJoinRequestIds = @{}
+        $script:JoinToastFireCount = 0
+        Sync-JoinRequestsUi -BoardPath $j28Board
+        $toast1 = $script:JoinToastFireCount
+        Sync-JoinRequestsUi -BoardPath $j28Board
+        $toast2 = $script:JoinToastFireCount
+        $j28Ok = $rA1.Ok -and $rA2.Ok -and ($rA2.SupersededCount -eq 1) -and
+                 ($a1Row -and $a1Row.status -eq 'superseded') -and ($pendAfterA.Count -eq 1) -and
+                 $capHit -and ($resolvedAfter.Count -le $script:MaxJoinRequestHistory) -and
+                 ($toast1 -eq 1) -and ($toast2 -eq 1)
+        if ($j28Ok) {
+            Add-Pass "HUM28_JOIN_DEDUPE_CAP_HISTORY_TOAST"
+        } else {
+            Add-Fail "HUM28_JOIN_DEDUPE_CAP_HISTORY_TOAST sup=$($rA2.SupersededCount) a1=$($a1Row.status) pend=$($pendAfterA.Count) cap=$capHit res=$($resolvedAfter.Count) t1=$toast1 t2=$toast2"
         }
     } finally {
         $script:UserConfigDir        = $origUCDir
