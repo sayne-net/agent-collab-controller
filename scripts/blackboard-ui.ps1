@@ -3874,6 +3874,15 @@ function Test-AgreedSentenceMatch {
     return $false
 }
 
+function Get-LatestPadTurnSection {
+    param([string]$pad)
+    if ([string]::IsNullOrWhiteSpace($pad)) { return "" }
+    $turnPat = '(?im)^-\s+\*\*(?:Discuss|Plan|Advise|Implement|Review|Test|Debrief|Reconcile)\b'
+    $matches = [regex]::Matches($pad, $turnPat)
+    if ($matches.Count -eq 0) { return $pad }
+    return $pad.Substring($matches[$matches.Count - 1].Index)
+}
+
 function Get-SharedAgreedLines {
     param([string]$pad1, [string]$pad2)
     $left = @(Get-AgreedSentences $pad1 -LatestPerTopic)
@@ -3891,8 +3900,15 @@ function Get-SharedAgreedLines {
         }
         [void]$shared.Add($txt)
     }
-    if (Test-HasAgreeToken $pad2) { foreach ($s in $left) { & $add $s $true } }
-    if (Test-HasAgreeToken $pad1) { foreach ($s in $right) { & $add $s $true } }
+    # A bare **Agree** token only ratifies the OTHER pad's latest turn block, never historical Turn 1 drafts.
+    if (Test-HasAgreeToken $pad2) {
+        $leftLatest = @(Get-AgreedSentences (Get-LatestPadTurnSection $pad1) -LatestPerTopic)
+        foreach ($s in $leftLatest) { & $add $s $true }
+    }
+    if (Test-HasAgreeToken $pad1) {
+        $rightLatest = @(Get-AgreedSentences (Get-LatestPadTurnSection $pad2) -LatestPerTopic)
+        foreach ($s in $rightLatest) { & $add $s $true }
+    }
     foreach ($s in $left) {
         foreach ($t in $right) {
             if (Test-AgreedSentenceMatch $s $t) {
@@ -4889,17 +4905,29 @@ $cbPhase.add_SelectionChanged({
     }
     Mark-FormDirty
 })
-$script:ExplicitLeadResume = $false
+$script:ObservedDiskStopFlow = ""
+$script:ExplicitLeadResumeForStop = ""
+$armExplicitLeadResume = {
+    if (-not $script:SuppressFormDirty -and $script:ObservedDiskStopFlow) {
+        $script:ExplicitLeadResumeForStop = $script:ObservedDiskStopFlow
+    } else {
+        $script:ExplicitLeadResumeForStop = ""
+    }
+}
 $rbGo.add_Checked({
-    if (-not $script:SuppressFormDirty) { $script:ExplicitLeadResume = $true }
+    & $armExplicitLeadResume
     Update-UiActiveTurn; Mark-FormDirty
 })
+$rbGo.add_Click({
+    # Fires even when GO is already selected, allowing Lead to confirm resuming a newly observed disk STOP/PAUSE.
+    & $armExplicitLeadResume
+})
 $rbPause.add_Checked({
-    $script:ExplicitLeadResume = $false
+    $script:ExplicitLeadResumeForStop = ""
     Update-UiActiveTurn; Mark-FormDirty
 })
 $rbStop.add_Checked({
-    $script:ExplicitLeadResume = $false
+    $script:ExplicitLeadResumeForStop = ""
     Update-UiActiveTurn; Mark-FormDirty
 })
 $chkSignHuman.add_Checked({
@@ -6170,6 +6198,15 @@ function Save-Human2ParticipantUpdate {
 
 function Sync-Human2UiFromRaw {
     param([string]$Raw)
+    if ($Raw -match '>\s*\*\*Flow Control\*\*:\s*`([^`]+)`') {
+        $df = $Matches[1]
+        if ($df -match 'STOP|PAUSE') {
+            $script:ObservedDiskStopFlow = $df
+        } else {
+            $script:ObservedDiskStopFlow = ""
+            $script:ExplicitLeadResumeForStop = ""
+        }
+    }
     if (-not $chkSignHuman2) { return }
     $h2 = @(Get-BoardParticipants -Raw $Raw | Where-Object { $_.kind -eq 'human' }) | Select-Object -First 1
     $prevSup = $script:SuppressFormDirty
@@ -7038,11 +7075,15 @@ function Save-BlackboardContent {
             $diskNow = [System.IO.File]::ReadAllText($padPath, [System.Text.Encoding]::UTF8)
             if ($diskNow -match '>\s*\*\*Flow Control\*\*:\s*`([^`]+)`') {
                 $diskFlow = $Matches[1]
-                $leadExplicit = ([bool]$ExplicitLeadResume -or [bool]$script:ExplicitLeadResume)
+                # One-shot post-stop confirmation: only resume if caller passed -ExplicitLeadResume OR
+                # Lead clicked GO AFTER observing this exact disk stop (never a stale pre-stop GO click).
+                $leadExplicit = ([bool]$ExplicitLeadResume) -or ([bool]$script:ExplicitLeadResumeForStop -and $script:ExplicitLeadResumeForStop -eq $diskFlow)
                 $flowTx = Resolve-FlowControlTransition -DiskFlow $diskFlow -RequestedFlow $flow -ActorKind 'lead' -ExplicitLeadResume:$leadExplicit
                 if ($flowTx.Blocked) {
                     $flow = $flowTx.Flow
                     $flowStickyBlocked = $true
+                    $script:ObservedDiskStopFlow = $diskFlow
+                    $script:ExplicitLeadResumeForStop = ""
                 }
             }
             $ehFresh = & $refreshExtraHumans $diskNow
@@ -7084,7 +7125,10 @@ function Save-BlackboardContent {
     } finally {
         Unlock-BoardLease $customPath
     }
-    $script:ExplicitLeadResume = $false
+    $script:ExplicitLeadResumeForStop = ""
+    if (-not $flowStickyBlocked) {
+        $script:ObservedDiskStopFlow = if ($flow -match 'STOP|PAUSE') { $flow } else { "" }
+    }
     $script:FormDirty = $false
     $script:LastReadBlackboardText = $content
     $script:LastLoadedAlignment = $alignBody
@@ -10854,7 +10898,8 @@ DS-PAD-UNCHANGED
     # HUM27_SAVE_STICKY_AND_RENAME: Save-BlackboardContent enforces disk ALL STOP on stale Lead GO, clears on explicit Lead resume, and releases lease; rename updates by id without duplicating
     $origH2SavePath = $script:BlackboardPath
     $origRbGo = [bool]$rbGo.IsChecked
-    $origExpl = [bool]$script:ExplicitLeadResume
+    $origObsStop = [string]$script:ObservedDiskStopFlow
+    $origExplFor = [string]$script:ExplicitLeadResumeForStop
     $origH2SaveObj = $txtPrompt.Text
     $origH2SaveLastObj = $script:LastLoadedObjective
     $origH2SaveObjBase = $script:ObjectiveBaselineSet
@@ -10884,29 +10929,34 @@ DS-PAD-UNCHANGED
         $script:HumanNotesBaselineSet = $true
         $rbGo.IsChecked = $true
         $script:SuppressFormDirty = $false
-        $script:ExplicitLeadResume = $false
+        # Simulate Lead clicking GO BEFORE H2 writes ALL STOP: must NOT arm post-stop resume.
+        $script:ObservedDiskStopFlow = ""
+        & $armExplicitLeadResume
         Save-BlackboardContent -customPath $h27Board
         $afterStaleSave = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
         $keptStop = ($afterStaleSave -match 'ALL STOP')
         $leaseReleased = -not (Test-Path -LiteralPath (Join-Path $h27Dir "lease.json"))
 
-        Save-BlackboardContent -customPath $h27Board -ExplicitLeadResume
+        # Now simulate Lead observing the disk STOP and clicking GO to deliberately resume.
+        $obsArmed = ($script:ObservedDiskStopFlow -match 'ALL STOP')
+        & $armExplicitLeadResume
+        Save-BlackboardContent -customPath $h27Board
         $afterResume = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
-        $resumedGo = ($afterResume -match '🟢 GO')
+        $resumedGo = ($afterResume -match '🟢 GO') -and ($script:ObservedDiskStopFlow -eq '')
 
         $null = Save-Human2ParticipantUpdate -BoardPath $h27Board -ParticipantId 'human-2' -DisplayName 'Co-Rev Alice' -Role 'co-reviewer' -Notes 'Alice updated note' -SignedOff $true
         $afterRename = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
         $h2Rows = @(Get-BoardParticipants -Raw $afterRename | Where-Object { $_.id -eq 'human-2' })
         $renameOk = ($h2Rows.Count -eq 1) -and ($h2Rows[0].name -eq 'Co-Rev Alice') -and ($afterRename -match '### Co-Rev Alice') -and ($afterRename -notmatch '### Human 2\r?\n')
 
-        if ($keptStop -and $leaseReleased -and $resumedGo -and $renameOk) {
+        if ($keptStop -and $leaseReleased -and $obsArmed -and $resumedGo -and $renameOk) {
             Add-Pass "HUM27_SAVE_STICKY_AND_RENAME"
         } else {
             $flLine = if ($afterResume -match '>\s*\*\*Flow Control\*\*:\s*`([^`]+)`') { $Matches[1] } else { 'none' }
             $rowNames = ($h2Rows | ForEach-Object { $_.name }) -join ','
             $hasAlice = [bool]($afterRename -match '### Co-Rev Alice')
             $hasOldH2 = [bool]($afterRename -match '### Human 2\r?\n')
-            Add-Fail "HUM27_SAVE_STICKY_AND_RENAME keptStop=$keptStop lease=$leaseReleased go=$resumedGo(flow=$flLine) rename=$renameOk rows=$($h2Rows.Count)[$rowNames] alice=$hasAlice oldH2=$hasOldH2"
+            Add-Fail "HUM27_SAVE_STICKY_AND_RENAME keptStop=$keptStop lease=$leaseReleased obs=$obsArmed go=$resumedGo(flow=$flLine) rename=$renameOk rows=$($h2Rows.Count)[$rowNames] alice=$hasAlice oldH2=$hasOldH2"
         }
     } finally {
         $script:BlackboardPath = $origH2SavePath
@@ -10925,7 +10975,8 @@ DS-PAD-UNCHANGED
         $script:HumanNotesBaselineSet = $origH2SaveHumanBase
         $rbGo.IsChecked = $origRbGo
         $script:SuppressFormDirty = $false
-        $script:ExplicitLeadResume = $origExpl
+        $script:ObservedDiskStopFlow = $origObsStop
+        $script:ExplicitLeadResumeForStop = $origExplFor
     }
 
     # HUM28_LATEST_DECISION_WINS: explicit-key draft->final replaces; withdrawn/superseded excluded; two distinct HUM28 decisions both preserved
@@ -10948,6 +10999,25 @@ DS-PAD-UNCHANGED
         Add-Pass "HUM28_LATEST_DECISION_WINS"
     } else {
         Add-Fail "HUM28_LATEST_DECISION_WINS count=$($sharedLatest.Count) vals=$($sharedLatest -join ' | ')"
+    }
+
+    # HUM28_NO_STALE_DRAFT_PROMOTE: real multi-turn pad where Turn 1 has disproven HUM28 drafts and Turn 3 reconciles;
+    # a bare **Agree** in the other pad must NOT retroactively promote the Turn 1 drafts.
+    $pRealTurns = @"
+- **Discuss (Antigravity — advise, Turn 1, HUM28)**
+- **Agreed**: HUM28 is caused primarily by seat/pad drift and the write-only PendingAutoPromote queue.
+- **Agreed**: Fix HUM28 by draining PendingAutoPromote after dirty clears and caching archive scans.
+- **Discuss (Antigravity — advise, Turn 3, HUM28 — Reconcile)**
+- **Agreed**: Scoped lease-protected disk-Alignment promotion while unrelated form fields are dirty.
+"@
+    $sharedReal = @(Get-SharedAgreedLines $pRealTurns "- **Agree**")
+    $realHasFinal = ($sharedReal | Where-Object { $_ -match 'Scoped lease-protected' }).Count -eq 1
+    $realHasDrift = ($sharedReal | Where-Object { $_ -match 'seat/pad drift' }).Count -gt 0
+    $realHasDrain = ($sharedReal | Where-Object { $_ -match 'Fix HUM28 by draining' }).Count -gt 0
+    if ($realHasFinal -and -not $realHasDrift -and -not $realHasDrain) {
+        Add-Pass "HUM28_NO_STALE_DRAFT_PROMOTE"
+    } else {
+        Add-Fail "HUM28_NO_STALE_DRAFT_PROMOTE count=$($sharedReal.Count) vals=$($sharedReal -join ' | ')"
     }
 } finally {
     if (Test-Path -LiteralPath $h27Dir) { Remove-Item -LiteralPath $h27Dir -Recurse -Force -ErrorAction SilentlyContinue }
