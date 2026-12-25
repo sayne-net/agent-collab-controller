@@ -7115,6 +7115,8 @@ function Get-ClientIdentityControlPolicy {
     }
 }
 
+$script:IdentityDisabledControls = @{}
+
 function Apply-ClientIdentityUiState {
     param($Identity)
     if (-not $Identity) { $Identity = [PSCustomObject]@{ State = 'unset'; Id = ''; Name = ''; Color = '#F9E2AF'; ActorKind = 'none' } }
@@ -7176,8 +7178,14 @@ function Apply-ClientIdentityUiState {
                 $desired = $false
             }
         }
-        if ([bool]$ctl.IsEnabled -ne [bool]$desired) {
-            $ctl.IsEnabled = $desired
+        if (-not $desired) {
+            if ([bool]$ctl.IsEnabled) {
+                $ctl.IsEnabled = $false
+                $script:IdentityDisabledControls[$name] = $true
+            }
+        } elseif ($script:IdentityDisabledControls.ContainsKey($name)) {
+            $ctl.IsEnabled = $true
+            $script:IdentityDisabledControls.Remove($name)
         }
     }
     # Sync context-menu Promote items on AI response RichTextBoxes (not in named interactive inventory).
@@ -13093,10 +13101,21 @@ DS-PAD-UNCHANGED
         $prevAlignText = $txtAlignment.Text
         Promote-SelectedBulletToAlignment -rtbSource $rtbCursorLast -seatName "Cursor"
         $promoteRefused = ($txtAlignment.Text -eq $prevAlignText)
-        if ($invNames.Count -ge 70 -and $unclassified.Count -eq 0 -and $leadClassOk -and $stateMismatches.Count -eq 0 -and $noFocusDropOk -and $ctxDisabled -and $promoteRefused) {
+        # Verify feature-disabled controls (chkNewChatKickoff, locked btnRelaunch) stay disabled across Lead sync ticks.
+        Apply-ClientIdentityUiState -Identity $leadIdentityObj
+        $chkNewChatKickoff.IsEnabled = $false
+        $btnRelaunch.IsEnabled = $false
+        $script:IdentityDisabledControls.Remove('chkNewChatKickoff')
+        $script:IdentityDisabledControls.Remove('btnRelaunch')
+        Apply-ClientIdentityUiState -Identity $leadIdentityObj
+        $featureDisablePreserved = (-not $chkNewChatKickoff.IsEnabled) -and (-not $btnRelaunch.IsEnabled)
+        # Restore both for clean subsequent state.
+        $chkNewChatKickoff.IsEnabled = $true
+        $btnRelaunch.IsEnabled = $true
+        if ($invNames.Count -ge 70 -and $unclassified.Count -eq 0 -and $leadClassOk -and $stateMismatches.Count -eq 0 -and $noFocusDropOk -and $ctxDisabled -and $promoteRefused -and $featureDisablePreserved) {
             Add-Pass "HUM27_CONTROL_INVENTORY_ALLOWLIST"
         } else {
-            Add-Fail "HUM27_CONTROL_INVENTORY_ALLOWLIST inv=$($invNames.Count) unclass=$($unclassified -join ',') leadClass=$leadClassOk mis=$($stateMismatches -join ';') toggles=$($script:Hum27ToggleCount) ctxDisabled=$ctxDisabled promoteRefused=$promoteRefused"
+            Add-Fail "HUM27_CONTROL_INVENTORY_ALLOWLIST inv=$($invNames.Count) unclass=$($unclassified -join ',') leadClass=$leadClassOk mis=$($stateMismatches -join ';') toggles=$($script:Hum27ToggleCount) ctxDisabled=$ctxDisabled promoteRefused=$promoteRefused featPreserved=$featureDisablePreserved"
         }
 
         # HUM28: Join-request per-client supersede/dedupe, pending cap, bounded history, and transition-only Lead toast.
