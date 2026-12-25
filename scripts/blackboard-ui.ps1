@@ -3788,11 +3788,13 @@ function Get-AgreedSentences {
             # Skip drafts explicitly struck through or marked superseded/withdrawn/retired/abandoned.
             if ($val -match '~~.+~~' -or $val -match '(?i)\b(?:superseded|withdrawn|retired|abandoned)\b') { continue }
             $topicKey = ""
-            $cleanTopic = $val -replace '^\s*\[AG-\d+\]\s*', ''
-            if ($cleanTopic -match '(?i)^\s*(?:the\s+)?`?(?:\[(AG-\d+)\]|(HUM\d+_[A-Z0-9_]+)|(HUM\d+|CUR\d+|ANT\d+)\b)') {
-                if ($Matches[1]) { $topicKey = $Matches[1].ToUpperInvariant() }
-                elseif ($Matches[2]) { $topicKey = $Matches[2].ToUpperInvariant() }
-                elseif ($Matches[3]) { $topicKey = $Matches[3].ToUpperInvariant() }
+            $cleanTopic = $val -replace '^\s*', ''
+            # Key only on explicit decision/revision identifiers (e.g. [AG-12], [DEC-1], [D-2], id:foo, or hum28_root_causes),
+            # NOT bare leading ticket numbers like HUM28 (which collapse distinct decisions for the same ticket).
+            if ($cleanTopic -match '(?i)^`?\[((?:AG|DEC|D)-\d+|ID:[A-Z0-9_-]+)\]') {
+                $topicKey = $Matches[1].ToUpperInvariant()
+            } elseif ($cleanTopic -match '(?i)^`?(?:the\s+)?`?(HUM\d+_[A-Z0-9_]+)\b') {
+                $topicKey = $Matches[1].ToUpperInvariant()
             }
             if ($topicKey) {
                 if ($topicIdx.ContainsKey($topicKey)) {
@@ -3878,19 +3880,19 @@ function Get-SharedAgreedLines {
     $right = @(Get-AgreedSentences $pad2 -LatestPerTopic)
     $shared = New-Object System.Collections.Generic.List[string]
     $add = {
-        param($text)
+        param($text, [bool]$exactOnly = $false)
         $txt = [string]$text
         for ($i = 0; $i -lt $shared.Count; $i++) {
             if ($shared[$i].Equals($txt, [System.StringComparison]::OrdinalIgnoreCase)) { return }
-            if (Test-AgreedSentenceMatch $shared[$i] $txt) {
+            if (-not $exactOnly -and (Test-AgreedSentenceMatch $shared[$i] $txt)) {
                 $shared[$i] = $txt
                 return
             }
         }
         [void]$shared.Add($txt)
     }
-    if (Test-HasAgreeToken $pad2) { foreach ($s in $left) { & $add $s } }
-    if (Test-HasAgreeToken $pad1) { foreach ($s in $right) { & $add $s } }
+    if (Test-HasAgreeToken $pad2) { foreach ($s in $left) { & $add $s $true } }
+    if (Test-HasAgreeToken $pad1) { foreach ($s in $right) { & $add $s $true } }
     foreach ($s in $left) {
         foreach ($t in $right) {
             if (Test-AgreedSentenceMatch $s $t) {
@@ -4887,9 +4889,19 @@ $cbPhase.add_SelectionChanged({
     }
     Mark-FormDirty
 })
-$rbGo.add_Checked({ Update-UiActiveTurn; Mark-FormDirty })
-$rbPause.add_Checked({ Update-UiActiveTurn; Mark-FormDirty })
-$rbStop.add_Checked({ Update-UiActiveTurn; Mark-FormDirty })
+$script:ExplicitLeadResume = $false
+$rbGo.add_Checked({
+    if (-not $script:SuppressFormDirty) { $script:ExplicitLeadResume = $true }
+    Update-UiActiveTurn; Mark-FormDirty
+})
+$rbPause.add_Checked({
+    $script:ExplicitLeadResume = $false
+    Update-UiActiveTurn; Mark-FormDirty
+})
+$rbStop.add_Checked({
+    $script:ExplicitLeadResume = $false
+    Update-UiActiveTurn; Mark-FormDirty
+})
 $chkSignHuman.add_Checked({
     if ($script:PhaseAdvanceGateLatched -and $script:PhaseAdvanceUncheckObserved) {
         $script:PhaseAdvanceGateLatched = $false
@@ -5542,11 +5554,18 @@ function Get-SeatScratchpadBody {
         }
         return $false
     }
+    $extraHumanNames = @()
+    try {
+        $extraHumanNames = @(Get-BoardParticipants -Raw $Raw | Where-Object { $_.kind -eq 'human' } | ForEach-Object { [regex]::Escape($_.name) })
+    } catch {}
     $isAnyParticipantHeading = {
         param([string]$Line)
         if ($Line -match '^## [^#]') { return $true }
         if ($Line -match '^(?:###|##)\s+.+\s+Scratchpad(?:\s*(?:[—–-].*)?)?\s*$') { return $true }
-        if ($Line -match '^(?:###|##)\s+(?:Human(?:\s+\(Lead\))?|.+\s+\(Lead\))(?:\s*(?:[—–-].*)?)?\s*$') { return $true }
+        if ($Line -match '^(?:###|##)\s+(?:Human(?:\s+\(Lead\)|\s+\d+)?|.+\s+\(Lead\))(?:\s*(?:[—–-].*)?)?\s*$') { return $true }
+        foreach ($ehName in $extraHumanNames) {
+            if ($Line -match ('^(?:###|##)\s+' + $ehName + '(?:\s*(?:[—–-].*)?)?\s*$')) { return $true }
+        }
         return $false
     }
 
@@ -6031,8 +6050,9 @@ function Resolve-FlowControlTransition {
     )
     $diskNorm = if ($DiskFlow -match 'STOP') { 'STOP' } elseif ($DiskFlow -match 'PAUSE') { 'PAUSE' } else { 'GO' }
     $reqNorm  = if ($RequestedFlow -match 'STOP') { 'STOP' } elseif ($RequestedFlow -match 'PAUSE') { 'PAUSE' } else { 'GO' }
-    $diskIsStopped = ($diskNorm -eq 'PAUSE' -or $diskNorm -eq 'STOP')
-    if ($diskIsStopped -and $reqNorm -eq 'GO') {
+    $severity = @{ 'GO' = 0; 'PAUSE' = 1; 'STOP' = 2 }
+    # Monotonic stop floor: neither non-Lead nor implicit/stale Lead saves may downgrade STOP->PAUSE/GO or PAUSE->GO.
+    if ($severity[$reqNorm] -lt $severity[$diskNorm]) {
         if ($ActorKind -ne 'lead' -or -not $ExplicitLeadResume) {
             return [PSCustomObject]@{ Flow = $DiskFlow; Blocked = $true; Reason = 'sticky_stop' }
         }
@@ -6100,12 +6120,29 @@ function Save-Human2ParticipantUpdate {
 
         $signMark = if ($SignedOff) { '[x]' } else { '[ ]' }
         $q = [char]96
+        $idEsc = [regex]::Escape($ParticipantId)
         $rowEsc = [regex]::Escape($DisplayName)
         $rowLine = "| **$DisplayName** | ${q}$Role${q} | Active | $signMark | <!-- id:$ParticipantId -->"
-        if ($raw -match "(?m)^\|\s*\*\*$rowEsc\*\*\s*\|[^\r\n]*$") {
-            $raw = [regex]::Replace($raw, "(?m)^\|\s*\*\*$rowEsc\*\*\s*\|[^\r\n]*$", $rowLine, 1)
+        $oldName = ""
+        # Match by stable ParticipantId first so renaming updates the row in place instead of duplicating it.
+        # Use (?=\r?$) so CRLF lines match identically to LF lines.
+        $idRowPat = "(?m)^\|\s*\*\*([^*]+?)\*\*\s*\|[^\r\n]*<!--\s*id:$idEsc\s*-->[^\r\n]*(?=\r?$)"
+        $nameRowPat = "(?m)^\|\s*\*\*$rowEsc\*\*\s*\|[^\r\n]*(?=\r?$)"
+        if ($raw -match $idRowPat) {
+            $oldName = $Matches[1].Trim()
+            $raw = ([regex]$idRowPat).Replace($raw, $rowLine, 1)
+        } elseif ($raw -match $nameRowPat) {
+            $oldName = $DisplayName
+            $raw = ([regex]$nameRowPat).Replace($raw, $rowLine, 1)
         } else {
-            $raw = [regex]::Replace($raw, '(?m)(^\|\s*\*\*[^*]+?\*\*\s*\|\s*`lead`[^\r\n]*)', "`$1$eol$rowLine", 1)
+            $raw = ([regex]'(?m)(^\|\s*\*\*[^*]+?\*\*\s*\|\s*`lead`[^\r\n]*)').Replace($raw, "`$1$eol$rowLine", 1)
+        }
+
+        if ($oldName -and $oldName -ne $DisplayName) {
+            $oldHeadEsc = [regex]::Escape("### $oldName")
+            if ($raw -match "(?m)^$oldHeadEsc[ \t]*(?=\r?$)") {
+                $raw = ([regex]"(?m)^$oldHeadEsc([ \t]*)(?=\r?$)").Replace($raw, "### $DisplayName`$1", 1)
+            }
         }
 
         if ($Notes -ne '') {
@@ -6775,7 +6812,11 @@ function Resolve-AlignmentSaveText {
 }
 
 function Save-BlackboardContent {
-    param([string]$customPath = $script:BlackboardPath, [switch]$clearScratchpads)
+    param(
+        [string]$customPath = $script:BlackboardPath,
+        [switch]$clearScratchpads,
+        [switch]$ExplicitLeadResume
+    )
     
     Update-UiActiveTurn -keepOverride
     $s1 = Get-Seat1Client
@@ -6887,23 +6928,32 @@ function Save-BlackboardContent {
             $cursorScratchpad = $pads.Cursor
             $geminiScratchpad = $pads.Gemini
         }
-    $extraHumans = @(Get-BoardParticipants -Raw $diskForAlign | Where-Object { $_.kind -eq 'human' })
     $extraHumanRows = @()
     $extraHumanPads = @()
-    foreach ($eh in $extraHumans) {
-        $ehSign = if ($chkSignHuman2 -and $chkSignHuman2.Visibility -eq [System.Windows.Visibility]::Visible -and $chkSignHuman2.Content -eq $eh.name) {
-            if ($chkSignHuman2.IsChecked) { "[x]" } else { "[ ]" }
-        } else {
-            if ($eh.signedOff) { "[x]" } else { "[ ]" }
+    $refreshExtraHumans = {
+        param([string]$sourceRaw)
+        $rows = @()
+        $padsOut = @()
+        $extras = @(Get-BoardParticipants -Raw $sourceRaw | Where-Object { $_.kind -eq 'human' })
+        foreach ($eh in $extras) {
+            $ehSign = if ($chkSignHuman2 -and $chkSignHuman2.Visibility -eq [System.Windows.Visibility]::Visible -and $chkSignHuman2.Content -eq $eh.name) {
+                if ($chkSignHuman2.IsChecked) { "[x]" } else { "[ ]" }
+            } else {
+                if ($eh.signedOff) { "[x]" } else { "[ ]" }
+            }
+            $rows += ("| **" + $eh.name + "** | " + $q + $eh.role + $q + " | " + $eh.status + " | " + $ehSign + " | <!-- id:" + $eh.id + " -->")
+            $ehHeadEsc = [regex]::Escape("### " + $eh.name)
+            if ($sourceRaw -match "(?ms)^$ehHeadEsc\s*\r?\n(.*?)(?=\r?\n###\s|\z)") {
+                $padsOut += ""
+                $padsOut += ("### " + $eh.name)
+                $padsOut += $Matches[1].TrimEnd("`r", "`n")
+            }
         }
-        $extraHumanRows += ("| **" + $eh.name + "** | " + $q + $eh.role + $q + " | " + $eh.status + " | " + $ehSign + " | <!-- id:" + $eh.id + " -->")
-        $ehHeadEsc = [regex]::Escape("### " + $eh.name)
-        if ($diskForAlign -match "(?ms)^$ehHeadEsc\s*\r?\n(.*?)(?=\r?\n###\s|\z)") {
-            $extraHumanPads += ""
-            $extraHumanPads += ("### " + $eh.name)
-            $extraHumanPads += $Matches[1].TrimEnd("`r", "`n")
-        }
+        return [PSCustomObject]@{ Rows = $rows; Pads = $padsOut }
     }
+    $ehInit = & $refreshExtraHumans $diskForAlign
+    $extraHumanRows = $ehInit.Rows
+    $extraHumanPads = $ehInit.Pads
 
     $buildLines = {
         $outLines = @(
@@ -6980,43 +7030,61 @@ function Save-BlackboardContent {
         if ($txtStatus) { $txtStatus.Text = "Board lease is held by another machine." }
         return
     }
-    if (-not $clearScratchpads -and (Test-Path -LiteralPath $padPath)) {
-        # Whole-file byte compare: an outside writer that changes pads, Objective, or Alignment
-        # between the last read and this point must win (or abort on conflict), not be overwritten.
-        $diskNow = [System.IO.File]::ReadAllText($padPath, [System.Text.Encoding]::UTF8)
-        if ($diskNow -ne $padReadRaw) {
-            $objLate = Resolve-ObjectiveSaveText -Textbox $objectiveBody -DiskRaw $diskNow
-            if ($objLate.Source -eq "conflict") {
-                if ($txtStatus) { $txtStatus.Text = "Save skipped: Objective changed on disk during save." }
-                return
+    $flowStickyBlocked = $false
+    try {
+        if (-not $clearScratchpads -and (Test-Path -LiteralPath $padPath)) {
+            # Whole-file read inside the lease: enforce sticky PAUSE/ALL STOP, preserve concurrent Human 2
+            # rows/pads, and protect Objective/Alignment/Bugs/Notes/scratchpads from stale overwrites.
+            $diskNow = [System.IO.File]::ReadAllText($padPath, [System.Text.Encoding]::UTF8)
+            if ($diskNow -match '>\s*\*\*Flow Control\*\*:\s*`([^`]+)`') {
+                $diskFlow = $Matches[1]
+                $leadExplicit = ([bool]$ExplicitLeadResume -or [bool]$script:ExplicitLeadResume)
+                $flowTx = Resolve-FlowControlTransition -DiskFlow $diskFlow -RequestedFlow $flow -ActorKind 'lead' -ExplicitLeadResume:$leadExplicit
+                if ($flowTx.Blocked) {
+                    $flow = $flowTx.Flow
+                    $flowStickyBlocked = $true
+                }
             }
-            $objectiveBody = $objLate.Text
-            $alignLate = Resolve-AlignmentSaveText -Textbox $alignBody -DiskRaw $diskNow
-            if ($alignLate.Source -eq "conflict") {
-                if ($txtStatus) { $txtStatus.Text = "Save skipped: Alignment changed on disk during save." }
-                return
+            $ehFresh = & $refreshExtraHumans $diskNow
+            $extraHumanRows = $ehFresh.Rows
+            $extraHumanPads = $ehFresh.Pads
+            if ($diskNow -ne $padReadRaw) {
+                $objLate = Resolve-ObjectiveSaveText -Textbox $objectiveBody -DiskRaw $diskNow
+                if ($objLate.Source -eq "conflict") {
+                    if ($txtStatus) { $txtStatus.Text = "Save skipped: Objective changed on disk during save." }
+                    return
+                }
+                $objectiveBody = $objLate.Text
+                $alignLate = Resolve-AlignmentSaveText -Textbox $alignBody -DiskRaw $diskNow
+                if ($alignLate.Source -eq "conflict") {
+                    if ($txtStatus) { $txtStatus.Text = "Save skipped: Alignment changed on disk during save." }
+                    return
+                }
+                $alignBody = $alignLate.Text
+                $bugsLate = Resolve-BugsSaveText -Textbox $bugsBody -DiskRaw $diskNow
+                if ($bugsLate.Source -eq "conflict") {
+                    if ($txtStatus) { $txtStatus.Text = "Save skipped: Bugs changed on disk during save." }
+                    return
+                }
+                $bugsBody = $bugsLate.Text
+                $humanLate = Resolve-HumanNotesSaveText -Textbox $humanNotes -DiskRaw $diskNow
+                if ($humanLate.Source -eq "conflict") {
+                    if ($txtStatus) { $txtStatus.Text = "Save skipped: Human notes changed on disk during save." }
+                    return
+                }
+                if ($humanLate.Text) { $humanNotes = $humanLate.Text }
+                $pads = Read-SaveScratchpads -Path $padPath -Seat1 $s1 -Seat2 $s2 -Clear $false
+                $cursorScratchpad = $pads.Cursor
+                $geminiScratchpad = $pads.Gemini
             }
-            $alignBody = $alignLate.Text
-            $bugsLate = Resolve-BugsSaveText -Textbox $bugsBody -DiskRaw $diskNow
-            if ($bugsLate.Source -eq "conflict") {
-                if ($txtStatus) { $txtStatus.Text = "Save skipped: Bugs changed on disk during save." }
-                return
-            }
-            $bugsBody = $bugsLate.Text
-            $humanLate = Resolve-HumanNotesSaveText -Textbox $humanNotes -DiskRaw $diskNow
-            if ($humanLate.Source -eq "conflict") {
-                if ($txtStatus) { $txtStatus.Text = "Save skipped: Human notes changed on disk during save." }
-                return
-            }
-            if ($humanLate.Text) { $humanNotes = $humanLate.Text }
-            $pads = Read-SaveScratchpads -Path $padPath -Seat1 $s1 -Seat2 $s2 -Clear $false
-            $cursorScratchpad = $pads.Cursor
-            $geminiScratchpad = $pads.Gemini
             $lines = & $buildLines
             $content = $lines -join [Environment]::NewLine
         }
+        Write-TextAtomic -Path $customPath -Content $content
+    } finally {
+        Unlock-BoardLease $customPath
     }
-    Write-TextAtomic -Path $customPath -Content $content
+    $script:ExplicitLeadResume = $false
     $script:FormDirty = $false
     $script:LastReadBlackboardText = $content
     $script:LastLoadedAlignment = $alignBody
@@ -7028,7 +7096,11 @@ function Save-BlackboardContent {
     $script:LastLoadedHumanNotes = $humanNotes.Trim()
     $script:HumanNotesBaselineSet = $true
     $txtLastSaved.Text = "Last write: " + (Get-Date -Format "HH:mm:ss")
-    $txtStatus.Text = "Saved blackboard to: " + $customPath
+    if ($flowStickyBlocked) {
+        $txtStatus.Text = "Saved (kept disk $flow — use GO explicitly to resume)."
+    } else {
+        $txtStatus.Text = "Saved blackboard to: " + $customPath
+    }
     Update-BlackboardViewer
 }
 
@@ -10722,14 +10794,16 @@ DS-PAD-UNCHANGED
         Add-Fail "HUM27_GENERIC_PARTICIPANTS count=$($parts.Count)"
     }
 
-    $resNonLeadResume = Resolve-FlowControlTransition -DiskFlow '🔴 ALL STOP' -RequestedFlow '🟢 GO' -ActorKind 'human'
-    $resStaleLeadGo   = Resolve-FlowControlTransition -DiskFlow '🔴 ALL STOP' -RequestedFlow '🟢 GO' -ActorKind 'lead'
-    $resLeadResume    = Resolve-FlowControlTransition -DiskFlow '🔴 ALL STOP' -RequestedFlow '🟢 GO' -ActorKind 'lead' -ExplicitLeadResume
-    $resNonLeadStop   = Save-Human2ParticipantUpdate -BoardPath $h27Board -ParticipantId 'human-2' -DisplayName 'Human 2' -RequestedFlow '🟢 GO'
-    if ($resNonLeadResume.Blocked -and $resStaleLeadGo.Blocked -and (-not $resLeadResume.Blocked) -and $resNonLeadStop.FlowBlocked -and ($h27After -match 'ALL STOP')) {
+    $resNonLeadResume    = Resolve-FlowControlTransition -DiskFlow '🔴 ALL STOP' -RequestedFlow '🟢 GO' -ActorKind 'human'
+    $resNonLeadDowngrade = Resolve-FlowControlTransition -DiskFlow '🔴 ALL STOP' -RequestedFlow '🟡 PAUSE' -ActorKind 'human'
+    $resStaleLeadGo      = Resolve-FlowControlTransition -DiskFlow '🔴 ALL STOP' -RequestedFlow '🟢 GO' -ActorKind 'lead'
+    $resLeadResume       = Resolve-FlowControlTransition -DiskFlow '🔴 ALL STOP' -RequestedFlow '🟢 GO' -ActorKind 'lead' -ExplicitLeadResume
+    $resNonLeadStop      = Save-Human2ParticipantUpdate -BoardPath $h27Board -ParticipantId 'human-2' -DisplayName 'Human 2' -RequestedFlow '🟢 GO'
+    $resNonLeadPause     = Save-Human2ParticipantUpdate -BoardPath $h27Board -ParticipantId 'human-2' -DisplayName 'Human 2' -RequestedFlow '🟡 PAUSE'
+    if ($resNonLeadResume.Blocked -and $resNonLeadDowngrade.Blocked -and $resStaleLeadGo.Blocked -and (-not $resLeadResume.Blocked) -and $resNonLeadStop.FlowBlocked -and $resNonLeadPause.FlowBlocked -and ($h27After -match 'ALL STOP')) {
         Add-Pass "HUM27_STOP_STICKY"
     } else {
-        Add-Fail "HUM27_STOP_STICKY"
+        Add-Fail "HUM27_STOP_STICKY nr=$($resNonLeadResume.Blocked) nd=$($resNonLeadDowngrade.Blocked) sl=$($resStaleLeadGo.Blocked) lr=$($resLeadResume.Blocked) ns=$($resNonLeadStop.FlowBlocked) np=$($resNonLeadPause.FlowBlocked)"
     }
 
     # HUM27_CONCURRENT_MERGE
@@ -10777,18 +10851,100 @@ DS-PAD-UNCHANGED
         Sync-Human2UiFromRaw -Raw $h27Solo
     }
 
-    # HUM28_LATEST_DECISION_WINS: superseded early draft Agreed line must NOT be promoted when a later Agree appears
+    # HUM27_SAVE_STICKY_AND_RENAME: Save-BlackboardContent enforces disk ALL STOP on stale Lead GO, clears on explicit Lead resume, and releases lease; rename updates by id without duplicating
+    $origH2SavePath = $script:BlackboardPath
+    $origRbGo = [bool]$rbGo.IsChecked
+    $origExpl = [bool]$script:ExplicitLeadResume
+    $origH2SaveObj = $txtPrompt.Text
+    $origH2SaveLastObj = $script:LastLoadedObjective
+    $origH2SaveObjBase = $script:ObjectiveBaselineSet
+    $origH2SaveAlign = $txtAlignment.Text
+    $origH2SaveLastAlign = $script:LastLoadedAlignment
+    $origH2SaveAlignBase = $script:AlignmentBaselineSet
+    $origH2SaveBugs = $txtBugs.Text
+    $origH2SaveLastBugs = $script:LastLoadedBugs
+    $origH2SaveBugsBase = $script:BugsBaselineSet
+    $origH2SaveHuman = $txtHumanNotes.Text
+    $origH2SaveLastHuman = $script:LastLoadedHumanNotes
+    $origH2SaveHumanBase = $script:HumanNotesBaselineSet
+    try {
+        $script:BlackboardPath = $h27Board
+        $script:SuppressFormDirty = $true
+        $txtPrompt.Text = 'SOLO-OBJECTIVE'
+        $script:LastLoadedObjective = 'SOLO-OBJECTIVE'
+        $script:ObjectiveBaselineSet = $true
+        $txtAlignment.Text = ''
+        $script:LastLoadedAlignment = ''
+        $script:AlignmentBaselineSet = $true
+        $txtBugs.Text = ''
+        $script:LastLoadedBugs = ''
+        $script:BugsBaselineSet = $true
+        $txtHumanNotes.Text = 'LEAD-NOTE'
+        $script:LastLoadedHumanNotes = 'LEAD-NOTE'
+        $script:HumanNotesBaselineSet = $true
+        $rbGo.IsChecked = $true
+        $script:SuppressFormDirty = $false
+        $script:ExplicitLeadResume = $false
+        Save-BlackboardContent -customPath $h27Board
+        $afterStaleSave = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
+        $keptStop = ($afterStaleSave -match 'ALL STOP')
+        $leaseReleased = -not (Test-Path -LiteralPath (Join-Path $h27Dir "lease.json"))
+
+        Save-BlackboardContent -customPath $h27Board -ExplicitLeadResume
+        $afterResume = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
+        $resumedGo = ($afterResume -match '🟢 GO')
+
+        $null = Save-Human2ParticipantUpdate -BoardPath $h27Board -ParticipantId 'human-2' -DisplayName 'Co-Rev Alice' -Role 'co-reviewer' -Notes 'Alice updated note' -SignedOff $true
+        $afterRename = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
+        $h2Rows = @(Get-BoardParticipants -Raw $afterRename | Where-Object { $_.id -eq 'human-2' })
+        $renameOk = ($h2Rows.Count -eq 1) -and ($h2Rows[0].name -eq 'Co-Rev Alice') -and ($afterRename -match '### Co-Rev Alice') -and ($afterRename -notmatch '### Human 2\r?\n')
+
+        if ($keptStop -and $leaseReleased -and $resumedGo -and $renameOk) {
+            Add-Pass "HUM27_SAVE_STICKY_AND_RENAME"
+        } else {
+            $flLine = if ($afterResume -match '>\s*\*\*Flow Control\*\*:\s*`([^`]+)`') { $Matches[1] } else { 'none' }
+            $rowNames = ($h2Rows | ForEach-Object { $_.name }) -join ','
+            $hasAlice = [bool]($afterRename -match '### Co-Rev Alice')
+            $hasOldH2 = [bool]($afterRename -match '### Human 2\r?\n')
+            Add-Fail "HUM27_SAVE_STICKY_AND_RENAME keptStop=$keptStop lease=$leaseReleased go=$resumedGo(flow=$flLine) rename=$renameOk rows=$($h2Rows.Count)[$rowNames] alice=$hasAlice oldH2=$hasOldH2"
+        }
+    } finally {
+        $script:BlackboardPath = $origH2SavePath
+        $script:SuppressFormDirty = $true
+        $txtPrompt.Text = $origH2SaveObj
+        $script:LastLoadedObjective = $origH2SaveLastObj
+        $script:ObjectiveBaselineSet = $origH2SaveObjBase
+        $txtAlignment.Text = $origH2SaveAlign
+        $script:LastLoadedAlignment = $origH2SaveLastAlign
+        $script:AlignmentBaselineSet = $origH2SaveAlignBase
+        $txtBugs.Text = $origH2SaveBugs
+        $script:LastLoadedBugs = $origH2SaveLastBugs
+        $script:BugsBaselineSet = $origH2SaveBugsBase
+        $txtHumanNotes.Text = $origH2SaveHuman
+        $script:LastLoadedHumanNotes = $origH2SaveLastHuman
+        $script:HumanNotesBaselineSet = $origH2SaveHumanBase
+        $rbGo.IsChecked = $origRbGo
+        $script:SuppressFormDirty = $false
+        $script:ExplicitLeadResume = $origExpl
+    }
+
+    # HUM28_LATEST_DECISION_WINS: explicit-key draft->final replaces; withdrawn/superseded excluded; two distinct HUM28 decisions both preserved
     $pDraft = @"
-- **Agreed**: HUM28 old draft seat drift hypothesis.
-- **Agreed**: HUM28 final reconciled scoped disk writer.
+- **Agreed**: [DEC-28] old draft seat drift hypothesis.
+- **Agreed**: [DEC-28] final reconciled scoped disk writer.
+- **Agreed**: HUM28 distinct decision alpha.
+- **Agreed**: HUM28 distinct decision beta.
 - **Agreed**: HUM29 ~~withdrawn draft wording~~
+- **Agreed**: HUM29 superseded note
 "@
     $pAgree = "- **Agree**"
     $sharedLatest = @(Get-SharedAgreedLines $pDraft $pAgree)
     $hasFinal = ($sharedLatest | Where-Object { $_ -match 'final reconciled' }).Count -eq 1
     $hasOld = ($sharedLatest | Where-Object { $_ -match 'old draft' }).Count -gt 0
-    $hasWithdrawn = ($sharedLatest | Where-Object { $_ -match 'withdrawn' }).Count -gt 0
-    if ($hasFinal -and -not $hasOld -and -not $hasWithdrawn) {
+    $hasAlpha = ($sharedLatest | Where-Object { $_ -match 'distinct decision alpha' }).Count -eq 1
+    $hasBeta = ($sharedLatest | Where-Object { $_ -match 'distinct decision beta' }).Count -eq 1
+    $hasWithdrawn = ($sharedLatest | Where-Object { $_ -match 'withdrawn|superseded' }).Count -gt 0
+    if ($hasFinal -and -not $hasOld -and $hasAlpha -and $hasBeta -and -not $hasWithdrawn) {
         Add-Pass "HUM28_LATEST_DECISION_WINS"
     } else {
         Add-Fail "HUM28_LATEST_DECISION_WINS count=$($sharedLatest.Count) vals=$($sharedLatest -join ' | ')"
