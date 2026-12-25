@@ -57,6 +57,14 @@ The live board and its runtime files must not be committed. Add this block to `$
 .ai/blackboard.md.*.tmp
 .ai/blackboard.md.*.old
 .ai/lease.json
+.ai/join-requests.json
+.ai/join-requests.json.bak
+.ai/human-proposals.json
+.ai/human-proposals.json.bak
+.ai/human-access.json
+.ai/human-access.json.bak
+.ai/lead-lock.json
+.ai/lead-lock.json.bak
 .ai/history/
 .ai/saved/
 ```
@@ -91,6 +99,22 @@ On first open, or whenever this PC has no valid identity for this board, the con
 - **A second human on another PC** enters a display name, chooses a color, and clicks **Request to Join**. The Lead sees the request through the **Join (N)** button/toast, opens it, and approves it. The new client then becomes the next free `human-N` slot and adopts that name and color.
 
 The identity choice (`myHumanIds`, keyed by the board path) and the local `clientId` are stored in `$HOME\.blackboard\config.json` on this PC. **Do not copy this file between PCs.** It is a self-asserted convenience guard against accidental edits, not authentication or access control. If the Lead removes your role from the board, your badge changes to **Identity Stale** and editing locks; click the badge, choose an available identity, or submit a new join request.
+
+### What a second human can edit
+
+The second human is a co-reviewer, not a second Lead. The main Objective, Alignment, and Human Steering Notes boxes stay read-only. Use the **👥 your-name** button beside the sign-off row to edit **your own notes**, tick **Sign-off (Complete)**, and save.
+
+The Lead sets each second human's **access level** in that same dialog:
+
+- **Read only** — view the board, edit your own notes, and sign off for yourself.
+- **Approval** — also submit a **prompt** or **steering note** proposal. Choose the target, type the text, and click **Submit for Lead approval**. The Lead gets a **Proposals (N)** button and toast, reviews the text, and chooses **Approve & add to board** or **Deny**. Approval appends to the chosen shared section; denial leaves the board unchanged.
+- **Edit** — also get direct editors for **Current Objective & Prompt** and **Human Steering Notes** in your participant dialog. Saves are lease-protected and refuse to overwrite a newer disk revision. Edit never grants identity, approval, phase, Close Project, or controller-update rights.
+
+New humans start at **Read only**. Existing participants without an access entry retain the legacy **Approval** behaviour.
+
+### Lead lock and legacy boards
+
+Creating a new board as the Lead generates a board ID and a Lead key. The secret key stays on that PC in `$HOME\.blackboard\lead-keys.json`; only a salted verifier is shared in `.ai/lead-lock.json`. Choosing Lead on another PC prompts for a copy of the key (the Lead can use **Copy Lead key** in the Lead Options dialog). Legacy boards stay unlocked: the Lead can use **Lock Lead role to this PC** in the Lead Options dialog to add a board ID and key. If the key is lost, there is no in-app recovery. This is a convenience lock against accidentally claiming Lead, not authentication against someone with write access to the folder.
 
 ## 4. Connect an AI client
 
@@ -132,6 +156,8 @@ Use the absolute controller and target paths from your kickoff prompt. The appen
 - The controller opens and its top bar shows the target project's `.ai/blackboard.md` path.
 - The identity badge shows the expected human and role (`Lead`, `H2`, and so on), not **Set Identity** or **Identity Stale**.
 - A second human's **Request to Join** is approved by the Lead before they edit.
+- The Lead has set the second human's access level; new humans start on **Read only**.
+- A new board shows the Lead role as locked in the Lead Options dialog; a legacy board can be upgraded there.
 - `git status` in the target project does not list `.ai/blackboard.md` (the ignore rules are working).
 - The AI client can read the objective and its role, and a test note appears under its own scratchpad after the controller's next sync/refresh.
 - Only one seat is assigned `implement`.
@@ -155,7 +181,7 @@ The installer creates `AI Collab Controller.lnk` on the current user's Desktop. 
 git -C $Controller pull --ff-only origin main
 ```
 
-Then click **Relaunch** in an open controller window. Non-Lead clients cannot update the app.
+Then click **Relaunch** in an open controller window. Non-Lead clients cannot **Update App**, but after the updated script is present they may use **Relaunch** to restart their local UI; the second-human relaunch path never saves shared board content.
 
 ## Troubleshooting
 

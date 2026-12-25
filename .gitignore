@@ -13,6 +13,14 @@
 .ai/clients.json.bak
 .ai/signoff-baseline.json
 .ai/lease.json
+.ai/join-requests.json
+.ai/join-requests.json.bak
+.ai/human-proposals.json
+.ai/human-proposals.json.bak
+.ai/human-access.json
+.ai/human-access.json.bak
+.ai/lead-lock.json
+.ai/lead-lock.json.bak
 .ai/ag-high-water.txt
 .ai/clients.v1.bak.json
 !.ai/clients.example.json

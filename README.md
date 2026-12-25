@@ -32,6 +32,8 @@ While git worktrees can isolate file modifications across branches, **worktrees 
 - 👑 **Human-in-the-Loop Steering**: You are `Human (Lead)`. You set current objectives, capture alignment decisions, and arbitrate between turns.
 - 💬 **Structured Multi-Agent Deliberation**: Agents pitch, discuss trade-offs, and draft plans together before writing code (`pitch → discuss → plan → implement → review → test → debrief`).
 - 🔒 **Mechanical Concurrency Safety**: Strict mutual exclusion—**only ONE agent may hold `implement`** at any moment. Prompt dispatchers mechanically refuse dual-implement prompt generation.
+- 🙋 **Lead-Approved Human Additions**: A second human can submit a prompt or steering note from their own participant dialog; the Lead reviews it and approves before it is appended to the shared board.
+- 🛡️ **Lead-Controlled Human Access**: The Lead assigns each second human **Read only**, **Approval**, or **Edit**; new joins start Read only. A new board also gets a Lead key lock with an explicit upgrade path for legacy boards.
 - ⚡ **Ephemeral Scratchpad vs. Durable Memory**: High-frequency turn coordination happens in a local, gitignored tape (`.ai/blackboard.md`). Permanent decisions live in GitHub Issues, commits, and your codebase docs.
 - 🖥️ **Native Desktop Cockpit**: A sleek, dark-themed WPF desktop app with:
   - 1-click tailored kickoff prompt copying & direct window focus paste.

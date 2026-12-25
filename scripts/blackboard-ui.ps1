@@ -1,4 +1,4 @@
-﻿# AI Collab Controller (WPF UI)
+# AI Collab Controller (WPF UI)
 # Version 1.6.25
 # 1.6.25: HUM1-HUM5: board role-table seat truth, single suffix-tolerant scratchpad parser with duplicate collapse, hash-checked DiskScriptIsNewer, verified DeepSeek/Hermes paste & clipboard reporting, live phase override when Auto-Step is on, Hermes Agent MSIX profile, and UNC safe.directory / clobber-safe / local-saved / skew-tolerant network board support.
 # 1.6.24: the save compares the board's bytes, not its size and timestamp, immediately before it writes, so an outside write of the same length inside the timestamp granularity still wins.
@@ -87,7 +87,8 @@ function Test-RelaunchScriptLocked {
 }
 
 function Test-RelaunchButtonAllowed {
-    return ((Test-ActiveClientIsLead) -and -not (Test-RelaunchScriptLocked))
+    $canRestart = ($null -ne $script:ActiveClientIdentity -and $script:ActiveClientIdentity.State -in @('lead', 'human'))
+    return ($canRestart -and -not (Test-RelaunchScriptLocked))
 }
 
 function Test-SameFullPath {
@@ -360,6 +361,14 @@ function Add-BoardGitignoreRules {
         '.ai/blackboard.md.*.tmp',
         '.ai/blackboard.md.*.old',
         '.ai/lease.json',
+        '.ai/join-requests.json',
+        '.ai/join-requests.json.bak',
+        '.ai/human-proposals.json',
+        '.ai/human-proposals.json.bak',
+        '.ai/human-access.json',
+        '.ai/human-access.json.bak',
+        '.ai/lead-lock.json',
+        '.ai/lead-lock.json.bak',
         '.ai/history/',
         '.ai/saved/'
     )
@@ -1350,6 +1359,7 @@ if (-not ([System.Management.Automation.PSTypeName]"WinHelper").Type) {
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
                         <TextBlock Text="Project Sign-off" FontWeight="Bold" FontSize="11" Foreground="#F9E2AF" VerticalAlignment="Center" Margin="0,0,8,0"/>
                         <Button Name="btnJoinRequests" Content="📨 Join (0)" Visibility="Collapsed" Background="#313244" Foreground="#F9E2AF" BorderBrush="#F9E2AF" BorderThickness="1" FontSize="10" Padding="5,0" Margin="0,0,6,0" ToolTip="Review pending join requests from new human clients"/>
+                        <Button Name="btnHumanProposals" Content="📝 Proposals (0)" Visibility="Collapsed" Background="#313244" Foreground="#F9E2AF" BorderBrush="#F9E2AF" BorderThickness="1" FontSize="10" Padding="5,0" Margin="0,0,6,0" ToolTip="Review pending prompt and steering-note proposals from human co-reviewers"/>
                         <TextBlock Name="lblHumanCount" Text="Humans:" Visibility="Collapsed" FontSize="10" Foreground="#BAC2DE" VerticalAlignment="Center" Margin="0,0,4,0"/>
                         <ComboBox Name="cbHumanCount" Visibility="Collapsed" Width="42" SelectedIndex="0" FontSize="10" Padding="4,0" ToolTip="Total human participants (managed via Lead-approved join requests).">
                             <ComboBoxItem Content="1"/>
@@ -1362,11 +1372,11 @@ if (-not ([System.Management.Automation.PSTypeName]"WinHelper").Type) {
                         <CheckBox Name="chkSignHuman" Content="Human" Margin="0,0,3,2" ToolTip="Human stays required for Close Project"/>
                         <Button Name="btnHuman1" Content="👑" Background="#313244" Foreground="#F9E2AF" Padding="4,0" FontSize="10" Margin="0,0,6,2" ToolTip="Rename Human (Lead)"/>
                         <CheckBox Name="chkSignHuman2" Content="H2" Visibility="Collapsed" Margin="0,0,3,2" ToolTip="Human 2 Co-Reviewer sign-off"/>
-                        <Button Name="btnHuman2" Content="👥 H2" Visibility="Collapsed" Background="#313244" Foreground="#CBA6F7" Padding="4,0" FontSize="10" Margin="0,0,6,2" ToolTip="Human 2 Co-Reviewer: join, edit notes, rename, sign off, remove, or pause/stop"/>
+                        <Button Name="btnHuman2" Content="👥 H2" Visibility="Collapsed" Background="#313244" Foreground="#CBA6F7" Padding="4,0" FontSize="10" Margin="0,0,6,2" ToolTip="Human 2 Co-Reviewer: edit notes, propose a prompt or steering note for Lead approval, rename, sign off, remove, or pause/stop"/>
                         <CheckBox Name="chkSignHuman3" Content="H3" Visibility="Collapsed" Margin="0,0,3,2" ToolTip="Human 3 Co-Reviewer sign-off"/>
-                        <Button Name="btnHuman3" Content="👥 H3" Visibility="Collapsed" Background="#313244" Foreground="#CBA6F7" Padding="4,0" FontSize="10" Margin="0,0,6,2" ToolTip="Human 3 Co-Reviewer: join, edit notes, rename, sign off, remove, or pause/stop"/>
+                        <Button Name="btnHuman3" Content="👥 H3" Visibility="Collapsed" Background="#313244" Foreground="#CBA6F7" Padding="4,0" FontSize="10" Margin="0,0,6,2" ToolTip="Human 3 Co-Reviewer: edit notes, propose a prompt or steering note for Lead approval, rename, sign off, remove, or pause/stop"/>
                         <CheckBox Name="chkSignHuman4" Content="H4" Visibility="Collapsed" Margin="0,0,3,2" ToolTip="Human 4 Co-Reviewer sign-off"/>
-                        <Button Name="btnHuman4" Content="👥 H4" Visibility="Collapsed" Background="#313244" Foreground="#CBA6F7" Padding="4,0" FontSize="10" Margin="0,0,6,2" ToolTip="Human 4 Co-Reviewer: join, edit notes, rename, sign off, remove, or pause/stop"/>
+                        <Button Name="btnHuman4" Content="👥 H4" Visibility="Collapsed" Background="#313244" Foreground="#CBA6F7" Padding="4,0" FontSize="10" Margin="0,0,6,2" ToolTip="Human 4 Co-Reviewer: edit notes, propose a prompt or steering note for Lead approval, rename, sign off, remove, or pause/stop"/>
                         <CheckBox Name="chkSignCursor" Content="AI 1" Margin="0,0,4,2"/>
                         <CheckBox Name="chkGateSeat1" Content="Gate" IsChecked="True" Margin="0,0,6,2" ToolTip="Seat 1 counts toward sign-off"/>
                         <CheckBox Name="chkSignGemini" Content="AI 2" Margin="0,0,4,2"/>
@@ -1667,6 +1677,7 @@ if ($btnNewBoard) {
     $btnNewBoard.add_Click({
         try {
             if (-not (Confirm-DiscardUnsavedEdits -actionName "creating a new board")) { return }
+            $creatorWasLead = Test-ActiveClientIsLead
             $fbd = New-Object System.Windows.Forms.FolderBrowserDialog
             $fbd.Description = "Select Project / Repository Folder for New Blackboard"
             $fbd.SelectedPath = if (Test-Path $script:RepoRoot) { $script:RepoRoot } else { [Environment]::GetFolderPath("UserProfile") }
@@ -1677,6 +1688,7 @@ if ($btnNewBoard) {
                 
                 $targetAiDir = Join-Path $chosenFolder ".ai"
                 $targetBlackboard = Join-Path $targetAiDir "blackboard.md"
+                $targetBoardWasMissing = -not (Test-Path -LiteralPath $targetBlackboard)
                 
                 if (-not (Test-Path $targetAiDir)) {
                     New-Item -ItemType Directory -Force -Path $targetAiDir | Out-Null
@@ -1758,12 +1770,25 @@ New board initialized.
                 }
                 
                 $carried = if ($txtPrompt) { $txtPrompt.Text } else { "" }
+                if ($targetBoardWasMissing -and $creatorWasLead) {
+                    [void](Save-LocalHumanIdentity -BoardPath $targetBlackboard -ParticipantId 'human-1')
+                }
                 Set-ActiveBlackboardPath -targetPath $targetBlackboard
                 if ($carried -and $txtPrompt) {
                     $txtPrompt.Text = $carried
                     Save-BlackboardContent
                 }
-                $txtStatus.Text = "New project board: $targetBlackboard"
+                if ($targetBoardWasMissing -and $creatorWasLead) {
+                    $newLock = Enable-LeadBoardLock -BoardPath $script:BlackboardPath
+                    if ($newLock.Ok) {
+                        Load-BlackboardIntoUI
+                        $txtStatus.Text = "New project board: $targetBlackboard (Lead role locked to this PC's key)."
+                    } else {
+                        $txtStatus.Text = "New project board: $targetBlackboard (Lead lock not created: $($newLock.Reason))"
+                    }
+                } else {
+                    $txtStatus.Text = "New project board: $targetBlackboard"
+                }
             }
         } catch {
             $txtStatus.Text = "Error creating new board: $_"
@@ -1838,6 +1863,7 @@ $badgeHumanNotesName   = $window.FindName("badgeHumanNotesName")
 $lblHumanNotesBadge    = $window.FindName("lblHumanNotesBadge")
 $btnClientIdentity     = $window.FindName("btnClientIdentity")
 $btnJoinRequests       = $window.FindName("btnJoinRequests")
+$btnHumanProposals     = $window.FindName("btnHumanProposals")
 $txtNewNoteItem        = $window.FindName("txtNewNoteItem")
 $btnSubmitNoteItem     = $window.FindName("btnSubmitNoteItem")
 $chkEnableTooltips     = $window.FindName("chkEnableTooltips")
@@ -6742,6 +6768,7 @@ function Sync-Human2UiFromRaw {
         $curIdent = Resolve-ActiveClientIdentity -BoardPath $script:BlackboardPath -Raw $Raw
         Apply-ClientIdentityUiState -Identity $curIdent
         Sync-JoinRequestsUi -BoardPath $script:BlackboardPath
+        Sync-HumanProposalUi -BoardPath $script:BlackboardPath
         $bKey = Get-LocalIdentityBoardKey -BoardPath $script:BlackboardPath
         if (($curIdent.State -eq 'unset' -or $curIdent.State -eq 'stale') -and $bKey -and -not $script:ClientIdentityPromptedBoards.ContainsKey($bKey)) {
             $script:ClientIdentityPromptedBoards[$bKey] = $true
@@ -6771,6 +6798,12 @@ function Show-Human2Window {
     if ($raw -match "(?ms)^$headEsc\s*\r?\n(.*?)(?=\r?\n###\s|\z)") {
         $defNotes = $Matches[1].Trim()
     }
+    $isOwnHuman = ($script:ActiveClientIdentity -and $script:ActiveClientIdentity.State -eq 'human' -and $script:ActiveClientIdentity.Id -eq $defId)
+    $myAccess = if ($isOwnHuman) { Get-HumanAccessLevel -BoardPath $script:BlackboardPath -ParticipantId $defId } else { 'read' }
+    $canPropose = ($isOwnHuman -and $myAccess -in @('approval', 'edit'))
+    $canDirectEdit = ($isOwnHuman -and $myAccess -eq 'edit')
+    $showAccessArea = ($canPropose -or $canDirectEdit)
+    $isLeadViewer = Test-ActiveClientIsLead
     $dlg = New-Object System.Windows.Window
     $dlg.Title = "$fallbackName Co-Reviewer"
     $dlg.Width = 460
@@ -6799,6 +6832,38 @@ function Show-Human2Window {
     }
     $cbColor.SelectedIndex = $selColorIdx
     [void]$sp.Children.Add($cbColor)
+    $cbAccess = $null
+    if ($isLeadViewer -and $existing) {
+        $lblAccess = New-Object System.Windows.Controls.TextBlock
+        $lblAccess.Text = "Human access level (Lead-controlled):"
+        $lblAccess.Margin = "0,0,0,4"
+        [void]$sp.Children.Add($lblAccess)
+        $cbAccess = New-Object System.Windows.Controls.ComboBox
+        $cbAccess.Margin = "0,0,0,8"
+        $accessChoices = @(
+            @('Read only — view, own notes and own sign-off', 'read'),
+            @('Approval — propose prompt/steering changes for Lead approval', 'approval'),
+            @('Edit — directly edit prompt and steering notes', 'edit')
+        )
+        $currentAccess = Get-HumanAccessLevel -BoardPath $script:BlackboardPath -ParticipantId $defId
+        $accessSelIdx = 0
+        for ($ai = 0; $ai -lt $accessChoices.Count; $ai++) {
+            $aiItem = New-Object System.Windows.Controls.ComboBoxItem
+            $aiItem.Content = [string]$accessChoices[$ai][0]
+            $aiItem.Tag = [string]$accessChoices[$ai][1]
+            [void]$cbAccess.Items.Add($aiItem)
+            if ([string]$accessChoices[$ai][1] -eq $currentAccess) { $accessSelIdx = $ai }
+        }
+        $cbAccess.SelectedIndex = $accessSelIdx
+        [void]$sp.Children.Add($cbAccess)
+    } elseif ($isOwnHuman) {
+        $lblOwnAccess = New-Object System.Windows.Controls.TextBlock
+        $lblOwnAccess.Text = "Access level: $myAccess"
+        $lblOwnAccess.FontSize = 10
+        $lblOwnAccess.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6ADC8")
+        $lblOwnAccess.Margin = "0,0,0,8"
+        [void]$sp.Children.Add($lblOwnAccess)
+    }
     $notesHdr = New-Object System.Windows.Controls.StackPanel; $notesHdr.Orientation = "Horizontal"; $notesHdr.Margin = "0,0,0,4"
     $lblNotes = New-Object System.Windows.Controls.TextBlock; $lblNotes.Text = "Notes (scoped to ### <Name>):"; $lblNotes.VerticalAlignment = "Center"; [void]$notesHdr.Children.Add($lblNotes)
     $h2Badge = New-Object System.Windows.Controls.Border; $h2Badge.CornerRadius = "4"; $h2Badge.BorderThickness = "1"; $h2Badge.Padding = "5,1"; $h2Badge.Margin = "6,0,0,0"
@@ -6825,6 +6890,163 @@ function Show-Human2Window {
     foreach ($opt in @("(unchanged)", "🟡 PAUSE", "🔴 ALL STOP")) { [void]$cbFlow.Items.Add($opt) }
     $cbFlow.SelectedIndex = 0
     [void]$sp.Children.Add($cbFlow)
+    if ($canPropose) {
+        $lblPropHeader = New-Object System.Windows.Controls.TextBlock
+        $lblPropHeader.Text = "PROPOSE A PROMPT OR STEERING NOTE (Lead approval required)"
+        $lblPropHeader.FontWeight = "Bold"
+        $lblPropHeader.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#F9E2AF")
+        $lblPropHeader.Margin = "0,6,0,2"
+        [void]$sp.Children.Add($lblPropHeader)
+        $lblPropHelp = New-Object System.Windows.Controls.TextBlock
+        $lblPropHelp.Text = "The Lead reviews this under the Proposals button. Nothing is added to the shared prompt or steering notes until the Lead approves."
+        $lblPropHelp.TextWrapping = "Wrap"
+        $lblPropHelp.FontSize = 10
+        $lblPropHelp.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6ADC8")
+        $lblPropHelp.Margin = "0,0,0,4"
+        [void]$sp.Children.Add($lblPropHelp)
+        $cbPropKind = New-Object System.Windows.Controls.ComboBox
+        $cbPropKind.Margin = "0,0,0,4"
+        $propPromptItem = New-Object System.Windows.Controls.ComboBoxItem
+        $propPromptItem.Content = "Prompt — append to Current Objective & Prompt"
+        $propPromptItem.Tag = "prompt"
+        [void]$cbPropKind.Items.Add($propPromptItem)
+        $propSteerItem = New-Object System.Windows.Controls.ComboBoxItem
+        $propSteerItem.Content = "Steering note — append to Human Steering Notes"
+        $propSteerItem.Tag = "steering"
+        [void]$cbPropKind.Items.Add($propSteerItem)
+        $cbPropKind.SelectedIndex = 0
+        [void]$sp.Children.Add($cbPropKind)
+        $tbProp = New-Object System.Windows.Controls.TextBox
+        $tbProp.AcceptsReturn = $true
+        $tbProp.TextWrapping = "Wrap"
+        $tbProp.Height = 70
+        $tbProp.VerticalScrollBarVisibility = "Auto"
+        $tbProp.Margin = "0,0,0,4"
+        [void]$sp.Children.Add($tbProp)
+        $propRow = New-Object System.Windows.Controls.StackPanel
+        $propRow.Orientation = "Horizontal"
+        $btnSubmitProp = New-Object System.Windows.Controls.Button
+        $btnSubmitProp.Content = "Submit for Lead approval"
+        $btnSubmitProp.Padding = New-Object System.Windows.Thickness(8,3,8,3)
+        $lblPropResult = New-Object System.Windows.Controls.TextBlock
+        $lblPropResult.FontSize = 10
+        $lblPropResult.VerticalAlignment = "Center"
+        $lblPropResult.Margin = "8,0,0,0"
+        $lblPropResult.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6E3A1")
+        [void]$propRow.Children.Add($btnSubmitProp)
+        [void]$propRow.Children.Add($lblPropResult)
+        [void]$sp.Children.Add($propRow)
+        $mineProps = @(Get-HumanProposals -BoardPath $script:BlackboardPath | Where-Object { $_.participantId -eq $defId } | Select-Object -Last 4)
+        if ($mineProps.Count -gt 0) {
+            $mineLines = @()
+            foreach ($mp in $mineProps) {
+                $shortText = ([string]$mp.text -replace '\s+', ' ').Trim()
+                if ($shortText.Length -gt 64) { $shortText = $shortText.Substring(0, 64) + '…' }
+                $mineLines += "$($mp.status): $(Get-HumanProposalKindLabel -Kind ([string]$mp.kind)) — $shortText"
+            }
+            $lblMine = New-Object System.Windows.Controls.TextBlock
+            $lblMine.Text = "Your recent proposals:`n" + ($mineLines -join "`n")
+            $lblMine.TextWrapping = "Wrap"
+            $lblMine.FontSize = 10
+            $lblMine.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6ADC8")
+            $lblMine.Margin = "0,4,0,8"
+            [void]$sp.Children.Add($lblMine)
+        }
+        $btnSubmitProp.add_Click({
+            $kindVal = if ($cbPropKind.SelectedItem -and $cbPropKind.SelectedItem.Tag) { [string]$cbPropKind.SelectedItem.Tag } else { "prompt" }
+            $submitRes = Submit-HumanProposal -BoardPath $script:BlackboardPath -Kind $kindVal -Text $tbProp.Text -ParticipantId $defId -ClientId (Get-OrCreateLocalClientId)
+            if ($submitRes.Ok) {
+                $tbProp.Text = ""
+                $lblPropResult.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6E3A1")
+                $lblPropResult.Text = if ($submitRes.Reason -eq 'duplicate') { "That exact proposal is already pending." } else { "Submitted for Lead approval." }
+                if ($txtStatus) { $txtStatus.Text = if ($submitRes.Reason -eq 'duplicate') { "That exact proposal is already pending." } else { "Proposal submitted for Lead approval." } }
+                Sync-HumanProposalUi -BoardPath $script:BlackboardPath
+            } else {
+                $lblPropResult.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#F38BA8")
+                $lblPropResult.Text = "Could not submit: $($submitRes.Reason)"
+            }
+        })
+    }
+    if ($canDirectEdit) {
+        $directLead = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.kind -eq 'lead' }) | Select-Object -First 1
+        $directLeadHeading = if ($directLead -and $directLead.name) { '###\s+' + [regex]::Escape([string]$directLead.name) } else { '###\s+(?:Human(?:\s+\(Lead\))?|[^\r\n]+?\s+\(Lead\)|Lead)' }
+        $directPromptBase = Remove-DanglingSeparators (Get-LastMarkdownBody $raw '##\s+Current Objective\s*&\s*Prompt')
+        $directSteerBase = Get-LastMarkdownBody $raw $directLeadHeading
+        $lblDirectHeader = New-Object System.Windows.Controls.TextBlock
+        $lblDirectHeader.Text = "DIRECT EDIT ACCESS — PROMPT AND STEERING NOTES"
+        $lblDirectHeader.FontWeight = "Bold"
+        $lblDirectHeader.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6E3A1")
+        $lblDirectHeader.Margin = "0,8,0,2"
+        [void]$sp.Children.Add($lblDirectHeader)
+        $lblDirectHelp = New-Object System.Windows.Controls.TextBlock
+        $lblDirectHelp.Text = "Your Lead-granted Edit access allows direct edits to these two shared sections. Save is lease-protected and refuses to overwrite a newer disk revision."
+        $lblDirectHelp.TextWrapping = "Wrap"
+        $lblDirectHelp.FontSize = 10
+        $lblDirectHelp.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6ADC8")
+        $lblDirectHelp.Margin = "0,0,0,4"
+        [void]$sp.Children.Add($lblDirectHelp)
+        $lblDirectPrompt = New-Object System.Windows.Controls.TextBlock
+        $lblDirectPrompt.Text = "Current Objective & Prompt:"
+        $lblDirectPrompt.FontSize = 10
+        $lblDirectPrompt.Margin = "0,0,0,2"
+        [void]$sp.Children.Add($lblDirectPrompt)
+        $tbDirectPrompt = New-Object System.Windows.Controls.TextBox
+        $tbDirectPrompt.Text = $directPromptBase
+        $tbDirectPrompt.AcceptsReturn = $true
+        $tbDirectPrompt.TextWrapping = "Wrap"
+        $tbDirectPrompt.Height = 90
+        $tbDirectPrompt.VerticalScrollBarVisibility = "Auto"
+        $tbDirectPrompt.Margin = "0,0,0,6"
+        [void]$sp.Children.Add($tbDirectPrompt)
+        $lblDirectSteer = New-Object System.Windows.Controls.TextBlock
+        $lblDirectSteer.Text = "Human Steering Notes:"
+        $lblDirectSteer.FontSize = 10
+        $lblDirectSteer.Margin = "0,0,0,2"
+        [void]$sp.Children.Add($lblDirectSteer)
+        $tbDirectSteer = New-Object System.Windows.Controls.TextBox
+        $tbDirectSteer.Text = $directSteerBase
+        $tbDirectSteer.AcceptsReturn = $true
+        $tbDirectSteer.TextWrapping = "Wrap"
+        $tbDirectSteer.Height = 70
+        $tbDirectSteer.VerticalScrollBarVisibility = "Auto"
+        $tbDirectSteer.Margin = "0,0,0,4"
+        [void]$sp.Children.Add($tbDirectSteer)
+        $btnSaveDirect = New-Object System.Windows.Controls.Button
+        $btnSaveDirect.Content = "Save direct edits"
+        $btnSaveDirect.Padding = New-Object System.Windows.Thickness(8,3,8,3)
+        $lblDirectResult = New-Object System.Windows.Controls.TextBlock
+        $lblDirectResult.FontSize = 10
+        $lblDirectResult.VerticalAlignment = "Center"
+        $lblDirectResult.Margin = "8,0,0,0"
+        $lblDirectResult.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6E3A1")
+        $directRow = New-Object System.Windows.Controls.StackPanel
+        $directRow.Orientation = "Horizontal"
+        [void]$directRow.Children.Add($btnSaveDirect)
+        [void]$directRow.Children.Add($lblDirectResult)
+        [void]$sp.Children.Add($directRow)
+        $btnSaveDirect.add_Click({
+            $directRes = Save-HumanManagedEdits -BoardPath $script:BlackboardPath -ParticipantId $defId -PromptText $tbDirectPrompt.Text -SteeringText $tbDirectSteer.Text -ExpectedPrompt $directPromptBase -ExpectedSteering $directSteerBase
+            if ($directRes.Ok) {
+                $directPromptBase = $directRes.PromptBody
+                $directSteerBase = $directRes.SteeringBody
+                $tbDirectPrompt.Text = $directPromptBase
+                $tbDirectSteer.Text = $directSteerBase
+                $lblDirectResult.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6E3A1")
+                $lblDirectResult.Text = "Saved directly to the board."
+                if ($txtStatus) { $txtStatus.Text = "Saved direct prompt/steering edits (Edit access)." }
+                Sync-HumanProposalUi -BoardPath $script:BlackboardPath
+            } elseif ($directRes.Reason -eq 'conflict') {
+                $lblDirectResult.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#F38BA8")
+                $lblDirectResult.Text = "Board changed on disk; reopen this dialog to refresh."
+            } elseif ($directRes.Reason -eq 'unchanged') {
+                $lblDirectResult.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#F9E2AF")
+                $lblDirectResult.Text = "No changes to save."
+            } else {
+                $lblDirectResult.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#F38BA8")
+                $lblDirectResult.Text = "Could not save: $($directRes.Reason)"
+            }
+        })
+    }
     $btnRow = New-Object System.Windows.Controls.StackPanel; $btnRow.Orientation = "Horizontal"; $btnRow.HorizontalAlignment = "Right"
     if ($existing) {
         $btnRemoveH = New-Object System.Windows.Controls.Button; $btnRemoveH.Content = "Remove"; $btnRemoveH.Padding = "10,4"; $btnRemoveH.Margin = "0,0,10,0"
@@ -6860,6 +7082,13 @@ function Show-Human2Window {
         $selClr = if ($cbColor.SelectedItem -and $cbColor.SelectedItem.Tag) { [string]$cbColor.SelectedItem.Tag } else { "" }
         $res = Save-Human2ParticipantUpdate -BoardPath $script:BlackboardPath -ParticipantId $defId -DisplayName $nameVal -Role 'co-reviewer' -Notes $tbNotes.Text -SignedOff ([bool]$cbSign.IsChecked) -RequestedFlow $reqFlow -Color $selClr
         if ($res.Ok) {
+            if ($cbAccess -and $cbAccess.SelectedItem -and $cbAccess.SelectedItem.Tag) {
+                $accessRes = Set-HumanAccessLevel -BoardPath $script:BlackboardPath -ParticipantId $defId -Level ([string]$cbAccess.SelectedItem.Tag)
+                if (-not $accessRes.Ok) {
+                    [System.Windows.MessageBox]::Show("Could not save the access level for ${fallbackName}: $($accessRes.Reason)", "Access Level") | Out-Null
+                    return
+                }
+            }
             $newRaw = [System.IO.File]::ReadAllText($script:BlackboardPath, [System.Text.Encoding]::UTF8)
             $script:LastReadBlackboardText = $newRaw
             Sync-Human2UiFromRaw -Raw $newRaw
@@ -6874,7 +7103,15 @@ function Show-Human2Window {
     [void]$btnRow.Children.Add($btnSaveH2)
     [void]$btnRow.Children.Add($btnCancelH2)
     [void]$sp.Children.Add($btnRow)
-    $dlg.Content = $sp
+    if ($showAccessArea) {
+        $dlg.Height = 650
+        $propScroll = New-Object System.Windows.Controls.ScrollViewer
+        $propScroll.VerticalScrollBarVisibility = "Auto"
+        $propScroll.Content = $sp
+        $dlg.Content = $propScroll
+    } else {
+        $dlg.Content = $sp
+    }
     [void]$dlg.ShowDialog()
 }
 
@@ -6950,7 +7187,7 @@ function Show-HumanLeadWindow {
     $dlg = New-Object System.Windows.Window
     $dlg.Title = "Human (Lead) Options"
     $dlg.Width = 380
-    $dlg.Height = 230
+    $dlg.Height = 390
     $dlg.WindowStartupLocation = [System.Windows.WindowStartupLocation]::CenterOwner
     $dlg.Owner = $window
     $dlg.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1E1E2E")
@@ -6974,6 +7211,54 @@ function Show-HumanLeadWindow {
     }
     $cbColor.SelectedIndex = $selColorIdx
     [void]$sp.Children.Add($cbColor)
+    $lockState = Read-LeadBoardLock -BoardPath $script:BlackboardPath
+    $lblLock = New-Object System.Windows.Controls.TextBlock
+    $lblLock.TextWrapping = "Wrap"
+    $lblLock.FontSize = 10
+    $lblLock.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6ADC8")
+    $lblLock.Margin = "0,0,0,6"
+    $localLeadKey = if ($lockState.Exists) { Get-LocalLeadKey -BoardPath $script:BlackboardPath } else { "" }
+    $hasLocalLeadKey = ($lockState.Valid -and (Test-LeadBoardKey -BoardPath $script:BlackboardPath -Key $localLeadKey))
+    if ($lockState.Exists -and $lockState.Valid) {
+        $lblLock.Text = if ($hasLocalLeadKey) { "Lead role is locked to a key. This PC holds that Lead key." } else { "Lead role is locked to a key, but this PC does not hold it." }
+    } elseif ($lockState.Exists) {
+        $lblLock.Text = "Lead lock file is invalid. Lead claiming is blocked until it is repaired."
+    } else {
+        $lblLock.Text = "Legacy/unlocked board: the Lead role is not bound to a key yet."
+    }
+    [void]$sp.Children.Add($lblLock)
+    if (-not $lockState.Exists) {
+        $btnLockAction = New-Object System.Windows.Controls.Button
+        $btnLockAction.Content = "Lock Lead role to this PC"
+        $btnLockAction.Padding = New-Object System.Windows.Thickness(8,3,8,3)
+        $btnLockAction.Margin = "0,0,0,8"
+        $btnLockAction.HorizontalAlignment = "Left"
+        $btnLockAction.add_Click({
+            $lockRes = Enable-LeadBoardLock -BoardPath $script:BlackboardPath
+            if ($lockRes.Ok) {
+                $lblLock.Text = "Lead role is now locked to this PC's key. Copy the key to unlock Lead from another PC."
+                $btnLockAction.IsEnabled = $false
+            } else {
+                [System.Windows.MessageBox]::Show("Could not lock the Lead role: $($lockRes.Reason)", "Lead Lock") | Out-Null
+            }
+        })
+        [void]$sp.Children.Add($btnLockAction)
+    } elseif ($lockState.Valid -and $hasLocalLeadKey) {
+        $btnLockAction = New-Object System.Windows.Controls.Button
+        $btnLockAction.Content = "Copy Lead key (for another PC)"
+        $btnLockAction.Padding = New-Object System.Windows.Thickness(8,3,8,3)
+        $btnLockAction.Margin = "0,0,0,8"
+        $btnLockAction.HorizontalAlignment = "Left"
+        $btnLockAction.add_Click({
+            try {
+                [System.Windows.Clipboard]::SetText([string]$localLeadKey)
+                $lblLock.Text = "Lead key copied to the clipboard. Keep it private."
+            } catch {
+                $lblLock.Text = "Could not access the clipboard. The key is in this PC's lead-keys.json."
+            }
+        })
+        [void]$sp.Children.Add($btnLockAction)
+    }
     $btnRow = New-Object System.Windows.Controls.StackPanel; $btnRow.Orientation = "Horizontal"; $btnRow.HorizontalAlignment = "Right"
     $btnSave = New-Object System.Windows.Controls.Button; $btnSave.Content = "Save"; $btnSave.Padding = "12,4"; $btnSave.Margin = "0,0,6,0"
     $btnCancel = New-Object System.Windows.Controls.Button; $btnCancel.Content = "Cancel"; $btnCancel.Padding = "12,4"
@@ -6998,6 +7283,238 @@ function Show-HumanLeadWindow {
     [void]$dlg.ShowDialog()
 }
 
+function Get-HumanAccessPath {
+    param([string]$BoardPath = $script:BlackboardPath)
+    if ([string]::IsNullOrWhiteSpace($BoardPath)) { return "" }
+    $dir = [System.IO.Path]::GetDirectoryName($BoardPath)
+    if (-not $dir) { return "" }
+    return (Join-Path $dir "human-access.json")
+}
+
+function Get-HumanAccessMap {
+    param([string]$BoardPath = $script:BlackboardPath)
+    $map = @{}
+    $path = Get-HumanAccessPath -BoardPath $BoardPath
+    if (-not $path -or -not (Test-Path -LiteralPath $path)) { return $map }
+    try {
+        $obj = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        if ($obj -and $obj.PSObject.Properties['access'] -and $obj.access) {
+            foreach ($prop in $obj.access.PSObject.Properties) {
+                $map[[string]$prop.Name] = [string]$prop.Value
+            }
+        }
+    } catch {}
+    return $map
+}
+
+function Get-HumanAccessLevel {
+    param(
+        [string]$BoardPath = $script:BlackboardPath,
+        [string]$ParticipantId
+    )
+    if ([string]::IsNullOrWhiteSpace($ParticipantId)) { return 'read' }
+    $map = Get-HumanAccessMap -BoardPath $BoardPath
+    $level = if ($map.ContainsKey($ParticipantId)) { [string]$map[$ParticipantId] } else { 'approval' }
+    if ($level -notin @('read', 'approval', 'edit')) { return 'read' }
+    return $level
+}
+
+function Set-HumanAccessLevel {
+    param(
+        [string]$BoardPath = $script:BlackboardPath,
+        [string]$ParticipantId,
+        [string]$Level,
+        [switch]$AlreadyLocked
+    )
+    $cleanLevel = ([string]$Level).Trim().ToLowerInvariant()
+    if ($cleanLevel -notin @('read', 'approval', 'edit')) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'invalid_level' }
+    }
+    $cleanId = ([string]$ParticipantId -replace '[^a-zA-Z0-9_-]', '')
+    if (-not $cleanId -or [string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'invalid_target' }
+    }
+    if (-not $AlreadyLocked -and -not (Lock-BoardLease -BoardPath $BoardPath -Seat 'human-access')) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy' }
+    }
+    try {
+        $raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
+        $target = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.kind -eq 'human' -and $_.id -eq $cleanId }) | Select-Object -First 1
+        if (-not $target) { return [PSCustomObject]@{ Ok = $false; Reason = 'not_a_human' } }
+        $map = Get-HumanAccessMap -BoardPath $BoardPath
+        $map[$cleanId] = $cleanLevel
+        $payload = [PSCustomObject]@{ access = $map } | ConvertTo-Json -Depth 4
+        Write-TextAtomic -Path (Get-HumanAccessPath -BoardPath $BoardPath) -Content $payload
+        return [PSCustomObject]@{ Ok = $true; Reason = 'ok'; Level = $cleanLevel; ParticipantId = $cleanId }
+    } catch {
+        return [PSCustomObject]@{ Ok = $false; Reason = $_.Exception.Message }
+    } finally {
+        if (-not $AlreadyLocked) { Unlock-BoardLease -BoardPath $BoardPath }
+    }
+}
+
+function Get-LeadLockPath {
+    param([string]$BoardPath = $script:BlackboardPath)
+    if ([string]::IsNullOrWhiteSpace($BoardPath)) { return "" }
+    $dir = [System.IO.Path]::GetDirectoryName($BoardPath)
+    if (-not $dir) { return "" }
+    return (Join-Path $dir "lead-lock.json")
+}
+
+function Read-LeadBoardLock {
+    param([string]$BoardPath = $script:BlackboardPath)
+    $path = Get-LeadLockPath -BoardPath $BoardPath
+    if (-not $path -or -not (Test-Path -LiteralPath $path)) {
+        return [PSCustomObject]@{ Exists = $false; Valid = $false; Lock = $null }
+    }
+    try {
+        $obj = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        $valid = ($obj -and $obj.PSObject.Properties['version'] -and [string]$obj.version -eq '1' -and
+            $obj.PSObject.Properties['boardId'] -and [string]$obj.boardId -and
+            $obj.PSObject.Properties['salt'] -and [string]$obj.salt -and
+            $obj.PSObject.Properties['verifier'] -and [string]$obj.verifier)
+        return [PSCustomObject]@{ Exists = $true; Valid = [bool]$valid; Lock = $obj }
+    } catch {
+        return [PSCustomObject]@{ Exists = $true; Valid = $false; Lock = $null }
+    }
+}
+
+function Get-LeadKeyStorePath {
+    if ([string]::IsNullOrWhiteSpace($script:UserConfigDir)) { return "" }
+    return (Join-Path $script:UserConfigDir "lead-keys.json")
+}
+
+function Get-LeadKeyStore {
+    $store = @{}
+    $path = Get-LeadKeyStorePath
+    if (-not $path -or -not (Test-Path -LiteralPath $path)) { return $store }
+    try {
+        $obj = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        if ($obj -and $obj.PSObject.Properties['keys'] -and $obj.keys) {
+            foreach ($prop in $obj.keys.PSObject.Properties) {
+                $store[[string]$prop.Name] = $prop.Value
+            }
+        }
+    } catch {}
+    return $store
+}
+
+function Save-LeadKeyStore {
+    param([hashtable]$Store)
+    $path = Get-LeadKeyStorePath
+    if (-not $path) { return $false }
+    $dir = Split-Path -Parent $path
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $payload = [PSCustomObject]@{ keys = $Store } | ConvertTo-Json -Depth 6
+    Write-TextAtomic -Path $path -Content $payload
+    return $true
+}
+
+function Get-LocalLeadKey {
+    param([string]$BoardPath = $script:BlackboardPath)
+    $lockState = Read-LeadBoardLock -BoardPath $BoardPath
+    if (-not $lockState.Valid -or -not $lockState.Lock) { return '' }
+    $store = Get-LeadKeyStore
+    $boardId = [string]$lockState.Lock.boardId
+    if (-not $store.ContainsKey($boardId)) { return '' }
+    $entry = $store[$boardId]
+    if ($entry -and $entry.PSObject.Properties['key']) { return [string]$entry.key }
+    return ''
+}
+
+function Set-LocalLeadKey {
+    param(
+        [string]$BoardPath = $script:BlackboardPath,
+        [string]$BoardId,
+        [string]$Key
+    )
+    if ([string]::IsNullOrWhiteSpace($BoardId) -or [string]::IsNullOrWhiteSpace($Key)) { return $false }
+    $store = Get-LeadKeyStore
+    $store[$BoardId] = [PSCustomObject]@{
+        key       = $Key
+        boardPath = $BoardPath
+        savedAt   = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+    }
+    try { return (Save-LeadKeyStore -Store $store) } catch { return $false }
+}
+
+function Get-LeadKeyVerifier {
+    param([string]$Salt, [string]$Key)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes([string]$Salt + ':' + [string]$Key))
+        return (-join ($bytes | ForEach-Object { $_.ToString('x2') }))
+    } finally { $sha.Dispose() }
+}
+
+function Test-LeadBoardKey {
+    param([string]$BoardPath = $script:BlackboardPath, [string]$Key)
+    $lockState = Read-LeadBoardLock -BoardPath $BoardPath
+    if (-not $lockState.Exists) { return $true }
+    if (-not $lockState.Valid -or -not $lockState.Lock -or [string]::IsNullOrWhiteSpace($Key)) { return $false }
+    $expected = ([string]$lockState.Lock.verifier).ToLowerInvariant()
+    return ((Get-LeadKeyVerifier -Salt ([string]$lockState.Lock.salt) -Key $Key).ToLowerInvariant() -eq $expected)
+}
+
+function Enable-LeadBoardLock {
+    param([string]$BoardPath = $script:BlackboardPath)
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board'; BoardId = '' }
+    }
+    if (-not (Test-ActiveClientIsLead)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'lead_only'; BoardId = '' }
+    }
+    $state = Read-LeadBoardLock -BoardPath $BoardPath
+    if ($state.Exists) {
+        $lockReason = if ($state.Valid) { 'already_locked' } else { 'invalid_lock' }
+        return [PSCustomObject]@{ Ok = $false; Reason = $lockReason; BoardId = '' }
+    }
+    if (-not (Lock-BoardLease -BoardPath $BoardPath -Seat 'lead-lock')) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy'; BoardId = '' }
+    }
+    try {
+        $state = Read-LeadBoardLock -BoardPath $BoardPath
+        if ($state.Exists) {
+            $lockReason = if ($state.Valid) { 'already_locked' } else { 'invalid_lock' }
+            return [PSCustomObject]@{ Ok = $false; Reason = $lockReason; BoardId = '' }
+        }
+        $raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
+        $lead = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.kind -eq 'lead' }) | Select-Object -First 1
+        if (-not $lead) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'missing_lead'; BoardId = '' }
+        }
+        $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+        try {
+            $keyBytes = New-Object byte[] 32
+            $saltBytes = New-Object byte[] 16
+            $rng.GetBytes($keyBytes)
+            $rng.GetBytes($saltBytes)
+        } finally { $rng.Dispose() }
+        $boardId = "b-" + [guid]::NewGuid().ToString('N')
+        $key = [Convert]::ToBase64String($keyBytes)
+        $salt = [Convert]::ToBase64String($saltBytes)
+        $verifier = Get-LeadKeyVerifier -Salt $salt -Key $key
+        if (-not (Set-LocalLeadKey -BoardPath $BoardPath -BoardId $boardId -Key $key)) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'local_key_save_failed'; BoardId = '' }
+        }
+        $lock = [PSCustomObject]@{
+            version    = 1
+            boardId    = $boardId
+            salt       = $salt
+            verifier   = $verifier
+            algorithm  = 'SHA256'
+            createdAt  = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+            createdBy  = [string]$lead.id
+        }
+        Write-TextAtomic -Path (Get-LeadLockPath -BoardPath $BoardPath) -Content ($lock | ConvertTo-Json)
+        return [PSCustomObject]@{ Ok = $true; Reason = 'ok'; BoardId = $boardId }
+    } catch {
+        return [PSCustomObject]@{ Ok = $false; Reason = $_.Exception.Message; BoardId = '' }
+    } finally {
+        Unlock-BoardLease -BoardPath $BoardPath
+    }
+}
+
 $script:ClientIdentityPromptedBoards = @{}
 
 function Resolve-ActiveClientIdentity {
@@ -7017,6 +7534,15 @@ function Resolve-ActiveClientIdentity {
     if (-not $match) {
         return [PSCustomObject]@{ State = 'stale'; Id = $savedId; Name = ''; Color = '#F38BA8'; ActorKind = 'none' }
     }
+    if ($match.kind -eq 'lead') {
+        $lockState = Read-LeadBoardLock -BoardPath $BoardPath
+        if ($lockState.Exists) {
+            $localKey = Get-LocalLeadKey -BoardPath $BoardPath
+            if (-not $lockState.Valid -or -not (Test-LeadBoardKey -BoardPath $BoardPath -Key $localKey)) {
+                return [PSCustomObject]@{ State = 'stale'; Id = $savedId; Name = ''; Color = '#F38BA8'; ActorKind = 'none' }
+            }
+        }
+    }
     $actor = if ($match.kind -eq 'lead') { 'lead' } else { 'human' }
     $clr = Resolve-HumanColor -Color $match.color -Kind $match.kind
     return [PSCustomObject]@{ State = $actor; Id = $match.id; Name = $match.name; Color = $clr; ActorKind = $actor }
@@ -7027,6 +7553,12 @@ $script:MaxJoinRequestHistory  = 20
 $script:LastSeenPendingJoinRequestIds = @{}
 $script:JoinToastFireCount = 0
 $script:LastJoinToastMessage = ""
+$script:MaxPendingHumanProposals = 8
+$script:MaxHumanProposalHistory = 20
+$script:MaxHumanProposalTextLength = 8000
+$script:LastSeenPendingHumanProposalIds = @{}
+$script:HumanProposalToastFireCount = 0
+$script:LastHumanProposalToastMessage = ""
 
 function Get-MainWindowInteractiveControlNames {
     $types = @('Button', 'TextBox', 'ComboBox', 'CheckBox', 'RadioButton', 'ToggleButton')
@@ -7065,6 +7597,9 @@ function Get-ClientIdentityControlPolicy {
         chkShowNotes           = 'local_ui_only'
         chkShowObjective       = 'local_ui_only'
         chkShowResponses       = 'local_ui_only'
+        # relaunch_safe (1) — restart the local UI without saving shared state; H2 never gets
+        # the Lead's save-on-relaunch path, and Update App remains lead_only.
+        btnRelaunch            = 'relaunch_safe'
         # human_slot_or_escalate (8)
         btnHuman2              = 'human_slot_or_escalate'
         btnHuman3              = 'human_slot_or_escalate'
@@ -7074,7 +7609,7 @@ function Get-ClientIdentityControlPolicy {
         chkSignHuman4          = 'human_slot_or_escalate'
         rbPause                = 'human_slot_or_escalate'
         rbStop                 = 'human_slot_or_escalate'
-        # lead_only (54) — includes Update/Relaunch/SwitchBoard/RecentBoards (save/pull/registry side effects)
+        # lead_only (53) — includes Update/SwitchBoard/RecentBoards (save/pull/registry side effects)
         btnAdoptFolder         = 'lead_only'
         btnApply               = 'lead_only'
         btnCloseProject        = 'lead_only'
@@ -7083,6 +7618,7 @@ function Get-ClientIdentityControlPolicy {
         btnDemoteCode          = 'lead_only'
         btnFetchIssue          = 'lead_only'
         btnHuman1              = 'lead_only'
+        btnHumanProposals      = 'lead_only'
         btnJoinRequests        = 'lead_only'
         btnNewBoard            = 'lead_only'
         btnNewIssue            = 'lead_only'
@@ -7090,7 +7626,6 @@ function Get-ClientIdentityControlPolicy {
         btnPromoteNotes        = 'lead_only'
         btnPromoteSeat1        = 'lead_only'
         btnPromoteSeat2        = 'lead_only'
-        btnRelaunch            = 'lead_only'
         btnRepromptBoth        = 'lead_only'
         btnRepromptCursor      = 'lead_only'
         btnRepromptGemini      = 'lead_only'
@@ -7188,6 +7723,7 @@ function Apply-ClientIdentityUiState {
             'always_safe_readonly' { $desired = $true }
             'local_ui_only'        { $desired = $true }
             'lead_only'            { $desired = $allowLead }
+            'relaunch_safe'        { $desired = $allowEscalate }
             'human_slot_or_escalate' {
                 if ($name -eq 'rbPause' -or $name -eq 'rbStop') {
                     $desired = $allowEscalate
@@ -7392,6 +7928,7 @@ function Approve-JoinRequest {
         if (-not $addRes.Ok) {
             return [PSCustomObject]@{ Ok = $false; Reason = $addRes.Reason; AssignedId = '' }
         }
+        [void](Set-HumanAccessLevel -BoardPath $BoardPath -ParticipantId $freeSlot -Level 'read' -AlreadyLocked)
         foreach ($r in $reqsFresh) {
             if ($r.id -eq $RequestId) {
                 $r.status = 'approved'
@@ -7486,6 +8023,403 @@ function Show-JoinRequestToast {
             $tTimer.Start()
         } catch {}
     }
+}
+
+function Get-HumanProposalsPath {
+    param([string]$BoardPath = $script:BlackboardPath)
+    if ([string]::IsNullOrWhiteSpace($BoardPath)) { return "" }
+    $dir = [System.IO.Path]::GetDirectoryName($BoardPath)
+    if (-not $dir) { return "" }
+    return (Join-Path $dir "human-proposals.json")
+}
+
+function Get-HumanProposals {
+    param([string]$BoardPath = $script:BlackboardPath)
+    $path = Get-HumanProposalsPath -BoardPath $BoardPath
+    if (-not $path -or -not (Test-Path -LiteralPath $path)) { return @() }
+    try {
+        $raw = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+        if ([string]::IsNullOrWhiteSpace($raw)) { return @() }
+        $obj = $raw | ConvertFrom-Json
+        if ($obj -and $obj.PSObject.Properties['proposals']) { return @($obj.proposals) }
+        return @()
+    } catch {
+        return @()
+    }
+}
+
+function Get-PendingHumanProposals {
+    param([string]$BoardPath = $script:BlackboardPath)
+    return @(Get-HumanProposals -BoardPath $BoardPath | Where-Object { $_.status -eq 'pending' })
+}
+
+function Get-HumanProposalKindLabel {
+    param([string]$Kind)
+    if ($Kind -eq 'prompt') { return 'Prompt' }
+    if ($Kind -eq 'steering') { return 'Steering note' }
+    return 'Unknown'
+}
+
+function Normalize-HumanProposalText {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return "" }
+    $t = $Text -replace "`r`n", "`n" -replace "`r", "`n"
+    return $t.Trim()
+}
+
+function Save-HumanProposalList {
+    param(
+        [string]$BoardPath = $script:BlackboardPath,
+        [object[]]$Proposals = @()
+    )
+    $path = Get-HumanProposalsPath -BoardPath $BoardPath
+    if (-not $path) { return $false }
+    $keepPending = @($Proposals | Where-Object { $_.status -eq 'pending' })
+    $keepResolved = @($Proposals | Where-Object { $_.status -ne 'pending' })
+    if ($keepResolved.Count -gt $script:MaxHumanProposalHistory) {
+        $keepResolved = @($keepResolved | Select-Object -Last $script:MaxHumanProposalHistory)
+    }
+    $bounded = @($keepResolved) + @($keepPending)
+    $payload = [PSCustomObject]@{ proposals = @($bounded) } | ConvertTo-Json -Depth 6
+    Write-TextAtomic -Path $path -Content $payload
+    return $true
+}
+
+function Submit-HumanProposal {
+    param(
+        [string]$BoardPath = $script:BlackboardPath,
+        [string]$Kind,
+        [string]$Text,
+        [string]$ParticipantId,
+        [string]$ClientId = ""
+    )
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board'; ProposalId = ''; Kind = '' }
+    }
+    $cleanKind = ([string]$Kind).Trim().ToLowerInvariant()
+    if ($cleanKind -notin @('prompt', 'steering')) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'invalid_kind'; ProposalId = ''; Kind = '' }
+    }
+    $body = Normalize-HumanProposalText -Text $Text
+    if (-not $body) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'empty_text'; ProposalId = ''; Kind = $cleanKind }
+    }
+    if ($body.Length -gt $script:MaxHumanProposalTextLength) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'too_long'; ProposalId = ''; Kind = $cleanKind }
+    }
+    $authorId = ([string]$ParticipantId -replace '[^a-zA-Z0-9_-]', '')
+    if (-not $authorId) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'invalid_author'; ProposalId = ''; Kind = $cleanKind }
+    }
+    $cleanClientId = ([string]$ClientId -replace '[^a-zA-Z0-9_-]', '')
+    if (-not (Lock-BoardLease -BoardPath $BoardPath -Seat 'human-proposal')) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy'; ProposalId = ''; Kind = $cleanKind }
+    }
+    try {
+        $raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
+        $author = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.kind -eq 'human' -and $_.id -eq $authorId }) | Select-Object -First 1
+        if (-not $author) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'invalid_author'; ProposalId = ''; Kind = $cleanKind }
+        }
+        if ((Get-HumanAccessLevel -BoardPath $BoardPath -ParticipantId $authorId) -eq 'read') {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'access_denied'; ProposalId = ''; Kind = $cleanKind }
+        }
+        $proposals = @(Get-HumanProposals -BoardPath $BoardPath)
+        $pending = @($proposals | Where-Object { $_.status -eq 'pending' })
+        $duplicate = @($pending | Where-Object {
+            $_.participantId -eq $authorId -and $_.kind -eq $cleanKind -and $_.text -eq $body
+        }) | Select-Object -First 1
+        if ($duplicate) {
+            return [PSCustomObject]@{ Ok = $true; Reason = 'duplicate'; ProposalId = [string]$duplicate.id; Kind = $cleanKind }
+        }
+        if ($pending.Count -ge $script:MaxPendingHumanProposals) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'pending_limit'; ProposalId = ''; Kind = $cleanKind }
+        }
+        $proposalId = "hp-" + [guid]::NewGuid().ToString("N").Substring(0, 8)
+        $entry = [PSCustomObject]@{
+            id            = $proposalId
+            kind          = $cleanKind
+            text          = $body
+            participantId = $authorId
+            authorName    = [string]$author.name
+            clientId      = $cleanClientId
+            status        = 'pending'
+            requestedAt   = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+            resolvedAt    = ''
+            resolvedBy    = ''
+        }
+        $proposals += $entry
+        [void](Save-HumanProposalList -BoardPath $BoardPath -Proposals $proposals)
+        return [PSCustomObject]@{ Ok = $true; Reason = 'ok'; ProposalId = $proposalId; Kind = $cleanKind }
+    } catch {
+        return [PSCustomObject]@{ Ok = $false; Reason = $_.Exception.Message; ProposalId = ''; Kind = $cleanKind }
+    } finally {
+        Unlock-BoardLease -BoardPath $BoardPath
+    }
+}
+
+function Save-HumanManagedEdits {
+    param(
+        [string]$BoardPath = $script:BlackboardPath,
+        [string]$ParticipantId,
+        [string]$PromptText,
+        [string]$SteeringText,
+        [string]$ExpectedPrompt = '',
+        [string]$ExpectedSteering = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board'; PromptBody = ''; SteeringBody = '' }
+    }
+    $authorId = ([string]$ParticipantId -replace '[^a-zA-Z0-9_-]', '')
+    if ((Get-HumanAccessLevel -BoardPath $BoardPath -ParticipantId $authorId) -ne 'edit') {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'access_denied'; PromptBody = ''; SteeringBody = '' }
+    }
+    $promptNorm = if ($null -eq $PromptText) { '' } else { ([string]$PromptText -replace "`r`n", "`n" -replace "`r", "`n").Trim() }
+    $steerNorm = if ($null -eq $SteeringText) { '' } else { ([string]$SteeringText -replace "`r`n", "`n" -replace "`r", "`n").Trim() }
+    if (-not $promptNorm) { return [PSCustomObject]@{ Ok = $false; Reason = 'empty_prompt'; PromptBody = ''; SteeringBody = '' } }
+    if (-not $steerNorm) { return [PSCustomObject]@{ Ok = $false; Reason = 'empty_steering'; PromptBody = ''; SteeringBody = '' } }
+    if ($promptNorm.Length -gt $script:MaxHumanProposalTextLength -or $steerNorm.Length -gt $script:MaxHumanProposalTextLength) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'too_long'; PromptBody = ''; SteeringBody = '' }
+    }
+    if (-not (Lock-BoardLease -BoardPath $BoardPath -Seat 'human-managed-edit')) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy'; PromptBody = ''; SteeringBody = '' }
+    }
+    try {
+        $raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
+        $author = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.kind -eq 'human' -and $_.id -eq $authorId }) | Select-Object -First 1
+        if (-not $author) { return [PSCustomObject]@{ Ok = $false; Reason = 'invalid_author'; PromptBody = ''; SteeringBody = '' } }
+        $eol = if ($raw.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $promptRx = '(?ms)(^##\s+Current Objective\s*&\s*Prompt\s*\r?\n\s*\r?\n)(.*?)(?=\r?\n---\s*\r?\n|\r?\n##\s|\z)'
+        $steerRx = '(?ms)(^###\s+(?:(?:Human)(?:\s+\(Lead\))?|[^\r\n]+?\s+\(Lead\)|Lead)\s*\r?\n)(.*?)(?=\r?\n(?:###|##)\s|\z)'
+        $promptMatches = [regex]::Matches($raw, $promptRx)
+        $steerMatches = [regex]::Matches($raw, $steerRx)
+        if ($promptMatches.Count -eq 0 -or $steerMatches.Count -eq 0) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'section_missing'; PromptBody = ''; SteeringBody = '' }
+        }
+        $promptGroup = $promptMatches[$promptMatches.Count - 1].Groups[2]
+        $steerGroup = $steerMatches[$steerMatches.Count - 1].Groups[2]
+        $currentPrompt = ([string]$promptGroup.Value -replace "`r`n", "`n" -replace "`r", "`n").Trim()
+        $currentSteer = ([string]$steerGroup.Value -replace "`r`n", "`n" -replace "`r", "`n").Trim()
+        $expectedPromptNorm = if ($null -eq $ExpectedPrompt) { '' } else { ([string]$ExpectedPrompt -replace "`r`n", "`n" -replace "`r", "`n").Trim() }
+        $expectedSteerNorm = if ($null -eq $ExpectedSteering) { '' } else { ([string]$ExpectedSteering -replace "`r`n", "`n" -replace "`r", "`n").Trim() }
+        if ($currentPrompt -ne $expectedPromptNorm -or $currentSteer -ne $expectedSteerNorm) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'conflict'; PromptBody = ''; SteeringBody = '' }
+        }
+        if ($currentPrompt -eq $promptNorm -and $currentSteer -eq $steerNorm) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'unchanged'; PromptBody = $currentPrompt; SteeringBody = $currentSteer }
+        }
+        $newPrompt = ($promptNorm -replace "`n", $eol)
+        $newSteer = ($steerNorm -replace "`n", $eol)
+        $updates = @(
+            [PSCustomObject]@{ Group = $promptGroup; Text = $newPrompt + $eol },
+            [PSCustomObject]@{ Group = $steerGroup; Text = $newSteer + $eol }
+        ) | Sort-Object { $_.Group.Index } -Descending
+        foreach ($update in $updates) {
+            $g = $update.Group
+            $raw = $raw.Substring(0, $g.Index) + $update.Text + $raw.Substring($g.Index + $g.Length)
+        }
+        Write-TextAtomic -Path $BoardPath -Content $raw
+        return [PSCustomObject]@{ Ok = $true; Reason = 'ok'; PromptBody = $promptNorm; SteeringBody = $steerNorm }
+    } catch {
+        return [PSCustomObject]@{ Ok = $false; Reason = $_.Exception.Message; PromptBody = ''; SteeringBody = '' }
+    } finally {
+        Unlock-BoardLease -BoardPath $BoardPath
+    }
+}
+
+function Approve-HumanProposal {
+    param(
+        [string]$BoardPath = $script:BlackboardPath,
+        [string]$RequestId
+    )
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board'; ProposalId = ''; Kind = '' }
+    }
+    if ([string]::IsNullOrWhiteSpace($RequestId)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'missing_request_id'; ProposalId = ''; Kind = '' }
+    }
+    if (-not (Lock-BoardLease -BoardPath $BoardPath -Seat 'human-proposal-approve')) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy'; ProposalId = ''; Kind = '' }
+    }
+    try {
+        $proposals = @(Get-HumanProposals -BoardPath $BoardPath)
+        $target = @($proposals | Where-Object { $_.id -eq $RequestId }) | Select-Object -First 1
+        if (-not $target) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'not_found'; ProposalId = ''; Kind = '' }
+        }
+        $cleanKind = [string]$target.kind
+        if ($target.status -ne 'pending') {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'not_pending'; ProposalId = [string]$target.id; Kind = $cleanKind }
+        }
+        if ($cleanKind -notin @('prompt', 'steering')) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'invalid_kind'; ProposalId = [string]$target.id; Kind = $cleanKind }
+        }
+        $body = Normalize-HumanProposalText -Text ([string]$target.text)
+        if (-not $body) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'empty_text'; ProposalId = [string]$target.id; Kind = $cleanKind }
+        }
+        $raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
+        $authorExists = @(Get-BoardParticipants -Raw $raw | Where-Object {
+            $_.kind -eq 'human' -and $_.id -eq [string]$target.participantId
+        }).Count -gt 0
+        if (-not $authorExists) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'author_missing'; ProposalId = [string]$target.id; Kind = $cleanKind }
+        }
+        $eol = if ($raw.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $formatted = ([string]$body -replace "`r`n", "`n" -replace "`n", $eol)
+        if ($cleanKind -eq 'prompt') {
+            $rx = '(?ms)(^##\s+Current Objective\s*&\s*Prompt\s*\r?\n\s*\r?\n)(.*?)(?=\r?\n---\s*\r?\n|\r?\n##\s|\z)'
+        } else {
+            $rx = '(?ms)(^###\s+(?:(?:Human)(?:\s+\(Lead\))?|[^\r\n]+?\s+\(Lead\)|Lead)\s*\r?\n)(.*?)(?=\r?\n(?:###|##)\s|\z)'
+        }
+        $matches = [regex]::Matches($raw, $rx)
+        if ($matches.Count -eq 0) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'section_missing'; ProposalId = [string]$target.id; Kind = $cleanKind }
+        }
+        $match = $matches[$matches.Count - 1]
+        $bodyGroup = $match.Groups[2]
+        $existingBody = $bodyGroup.Value.Trim()
+        $joined = Join-TextWithSeparator -existing $existingBody -addition $body
+        $newBody = ([string]$joined -replace "`r`n", "`n" -replace "`n", $eol)
+        $updatedRaw = $raw.Substring(0, $bodyGroup.Index) + $newBody + $eol + $raw.Substring($bodyGroup.Index + $bodyGroup.Length)
+        if ($updatedRaw -eq $raw) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'unchanged'; ProposalId = [string]$target.id; Kind = $cleanKind }
+        }
+        Write-TextAtomic -Path $BoardPath -Content $updatedRaw
+        $resolvedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+        foreach ($proposal in $proposals) {
+            if ($proposal.id -eq $RequestId) {
+                $proposal.status = 'approved'
+                $proposal.resolvedAt = $resolvedAt
+                $proposal.resolvedBy = 'lead'
+            }
+        }
+        [void](Save-HumanProposalList -BoardPath $BoardPath -Proposals $proposals)
+        return [PSCustomObject]@{ Ok = $true; Reason = 'ok'; ProposalId = [string]$target.id; Kind = $cleanKind }
+    } catch {
+        return [PSCustomObject]@{ Ok = $false; Reason = $_.Exception.Message; ProposalId = ''; Kind = '' }
+    } finally {
+        Unlock-BoardLease -BoardPath $BoardPath
+    }
+}
+
+function Deny-HumanProposal {
+    param(
+        [string]$BoardPath = $script:BlackboardPath,
+        [string]$RequestId
+    )
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board' }
+    }
+    if (-not (Lock-BoardLease -BoardPath $BoardPath -Seat 'human-proposal-deny')) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy' }
+    }
+    try {
+        $proposals = @(Get-HumanProposals -BoardPath $BoardPath)
+        $found = $false
+        $resolvedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+        foreach ($proposal in $proposals) {
+            if ($proposal.id -eq $RequestId -and $proposal.status -eq 'pending') {
+                $proposal.status = 'denied'
+                $proposal.resolvedAt = $resolvedAt
+                $proposal.resolvedBy = 'lead'
+                $found = $true
+            }
+        }
+        if (-not $found) { return [PSCustomObject]@{ Ok = $false; Reason = 'not_found' } }
+        [void](Save-HumanProposalList -BoardPath $BoardPath -Proposals $proposals)
+        return [PSCustomObject]@{ Ok = $true; Reason = 'ok' }
+    } catch {
+        return [PSCustomObject]@{ Ok = $false; Reason = $_.Exception.Message }
+    } finally {
+        Unlock-BoardLease -BoardPath $BoardPath
+    }
+}
+
+function Show-HumanProposalToast {
+    param(
+        [int]$Count,
+        [string[]]$Names = @()
+    )
+    $nameList = ($Names | Where-Object { $_ }) -join ", "
+    $msg = if ($Count -eq 1 -and $nameList) {
+        "New human proposal from $nameList. Click Proposals ($Count) to review."
+    } elseif ($nameList) {
+        "$Count pending human proposals ($nameList). Click Proposals ($Count) to review."
+    } else {
+        "$Count pending human proposals. Click Proposals ($Count) to review."
+    }
+    $script:HumanProposalToastFireCount++
+    $script:LastHumanProposalToastMessage = $msg
+    if ($txtStatus) { $txtStatus.Text = $msg }
+    if ($script:HeadlessTest) { return }
+    try {
+        [System.Media.SystemSounds]::Asterisk.Play()
+    } catch {}
+    if ($window -and $window.IsVisible) {
+        try {
+            $toast = New-Object System.Windows.Window
+            $toast.Title = "Human Proposal"
+            $toast.Width = 360
+            $toast.Height = 88
+            $toast.WindowStyle = [System.Windows.WindowStyle]::ToolWindow
+            $toast.Topmost = $true
+            $toast.ShowActivated = $false
+            $toast.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#313244")
+            $toast.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#F9E2AF")
+            $tb = New-Object System.Windows.Controls.TextBlock
+            $tb.Text = $msg
+            $tb.TextWrapping = "Wrap"
+            $tb.Margin = New-Object System.Windows.Thickness(12, 10, 12, 10)
+            $toast.Content = $tb
+            $toast.Left = $window.Left + [Math]::Max(16, ($window.Width - $toast.Width - 20))
+            $toast.Top  = $window.Top + 44
+            $tTimer = New-Object System.Windows.Threading.DispatcherTimer
+            $tTimer.Interval = [TimeSpan]::FromSeconds(5)
+            $tTimer.add_Tick({
+                $tTimer.Stop()
+                try { $toast.Close() } catch {}
+            }.GetNewClosure())
+            $toast.Show()
+            $tTimer.Start()
+        } catch {}
+    }
+}
+
+function Sync-HumanProposalUi {
+    param([string]$BoardPath = $script:BlackboardPath)
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) { return }
+    $pending = @(Get-PendingHumanProposals -BoardPath $BoardPath)
+    $isLeadNow = ($script:ActiveClientIdentity -and $script:ActiveClientIdentity.State -eq 'lead')
+    $boardKey = Get-LocalIdentityBoardKey -BoardPath $BoardPath
+    if ($btnHumanProposals) {
+        if ($pending.Count -gt 0 -and $isLeadNow) {
+            $btnHumanProposals.Content = "📝 Proposals ($($pending.Count))"
+            $btnHumanProposals.Visibility = [System.Windows.Visibility]::Visible
+            $btnHumanProposals.IsEnabled = $true
+            $prevIds = if ($boardKey -and $script:LastSeenPendingHumanProposalIds.ContainsKey($boardKey)) {
+                @($script:LastSeenPendingHumanProposalIds[$boardKey])
+            } else {
+                @()
+            }
+            $curIds = @($pending | ForEach-Object { [string]$_.id })
+            $newOnes = @($pending | Where-Object { $prevIds -notcontains [string]$_.id })
+            if ($newOnes.Count -gt 0) {
+                $newNames = @($newOnes | ForEach-Object { [string]$_.authorName })
+                Show-HumanProposalToast -Count $pending.Count -Names $newNames
+            }
+            if ($boardKey) { $script:LastSeenPendingHumanProposalIds[$boardKey] = $curIds }
+        } else {
+            $btnHumanProposals.Visibility = [System.Windows.Visibility]::Collapsed
+            if ($boardKey) { $script:LastSeenPendingHumanProposalIds[$boardKey] = @() }
+        }
+    }
+}
+
+function Poll-HumanProposalUi {
+    param([string]$BoardPath = $script:BlackboardPath)
+    if ([string]::IsNullOrWhiteSpace($BoardPath)) { return }
+    try { Sync-HumanProposalUi -BoardPath $BoardPath } catch {}
 }
 
 function Sync-JoinRequestsUi {
@@ -7606,6 +8540,144 @@ if ($btnJoinRequests) {
     $btnJoinRequests.add_Click({ Show-JoinRequestsWindow })
 }
 
+function Show-HumanProposalsWindow {
+    param([string]$BoardPath = $script:BlackboardPath)
+    if (-not (Test-ActiveClientIsLead)) {
+        if ($txtStatus) { $txtStatus.Text = "Only the Human Lead can review human proposals." }
+        return
+    }
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
+        if ($txtStatus) { $txtStatus.Text = "Human proposals: open a blackboard file first." }
+        return
+    }
+    $pending = @(Get-PendingHumanProposals -BoardPath $BoardPath)
+    if ($pending.Count -eq 0) {
+        if ($txtStatus) { $txtStatus.Text = "No pending human proposals." }
+        return
+    }
+    $dlg = New-Object System.Windows.Window
+    $dlg.Title = "Human Proposals — Lead Approval"
+    $dlg.Width = 640
+    $dlg.Height = 520
+    $dlg.WindowStartupLocation = [System.Windows.WindowStartupLocation]::CenterOwner
+    $dlg.Owner = $window
+    $dlg.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1E1E2E")
+    $dlg.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#CDD6F4")
+
+    $scroll = New-Object System.Windows.Controls.ScrollViewer
+    $scroll.VerticalScrollBarVisibility = "Auto"
+    $sp = New-Object System.Windows.Controls.StackPanel
+    $sp.Margin = New-Object System.Windows.Thickness(12)
+    foreach ($req in $pending) {
+        $RequestId = [string]$req.id
+        $kindLabel = Get-HumanProposalKindLabel -Kind ([string]$req.kind)
+        $border = New-Object System.Windows.Controls.Border
+        $border.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#181825")
+        $border.BorderBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#45475A")
+        $border.BorderThickness = New-Object System.Windows.Thickness(1)
+        $border.CornerRadius = [System.Windows.CornerRadius]::new(4)
+        $border.Padding = New-Object System.Windows.Thickness(8)
+        $border.Margin = New-Object System.Windows.Thickness(0, 0, 0, 8)
+        $card = New-Object System.Windows.Controls.StackPanel
+
+        $head = New-Object System.Windows.Controls.TextBlock
+        $head.Text = "$([string]$req.authorName)  ·  $kindLabel  ·  $([string]$req.requestedAt)"
+        $head.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $head.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#F9E2AF")
+        $head.Margin = "0,0,0,4"
+        [void]$card.Children.Add($head)
+
+        $targetLine = if ([string]$req.kind -eq 'prompt') { "Approve appends to Current Objective & Prompt." } else { "Approve appends to Human Steering Notes." }
+        $lblTarget = New-Object System.Windows.Controls.TextBlock
+        $lblTarget.Text = $targetLine
+        $lblTarget.FontSize = 10
+        $lblTarget.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6ADC8")
+        $lblTarget.Margin = "0,0,0,4"
+        [void]$card.Children.Add($lblTarget)
+
+        $tb = New-Object System.Windows.Controls.TextBox
+        $tb.Text = [string]$req.text
+        $tb.IsReadOnly = $true
+        $tb.AcceptsReturn = $true
+        $tb.TextWrapping = "Wrap"
+        $tb.VerticalScrollBarVisibility = "Auto"
+        $tb.Height = 90
+        $tb.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#11111B")
+        $tb.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#CDD6F4")
+        $tb.Margin = "0,0,0,6"
+        [void]$card.Children.Add($tb)
+
+        $row = New-Object System.Windows.Controls.StackPanel
+        $row.Orientation = "Horizontal"
+        $btnApp = New-Object System.Windows.Controls.Button
+        $btnApp.Content = "Approve & add to board"
+        $btnApp.Padding = New-Object System.Windows.Thickness(8, 3, 8, 3)
+        $btnApp.Margin = "0,0,6,0"
+        $btnApp.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6E3A1")
+        $btnDeny = New-Object System.Windows.Controls.Button
+        $btnDeny.Content = "Deny"
+        $btnDeny.Padding = New-Object System.Windows.Thickness(8, 3, 8, 3)
+        $btnDeny.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#F38BA8")
+        $lblResult = New-Object System.Windows.Controls.TextBlock
+        $lblResult.Text = ""
+        $lblResult.FontSize = 10
+        $lblResult.VerticalAlignment = "Center"
+        $lblResult.Margin = "8,0,0,0"
+        $lblResult.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6E3A1")
+        [void]$row.Children.Add($btnApp)
+        [void]$row.Children.Add($btnDeny)
+        [void]$row.Children.Add($lblResult)
+
+        $btnApp.add_Click({
+            if (-not (Test-ActiveClientIsLead)) { return }
+            $res = Approve-HumanProposal -BoardPath $BoardPath -RequestId $RequestId
+            if ($res.Ok) {
+                $btnApp.IsEnabled = $false
+                $btnDeny.IsEnabled = $false
+                $lblResult.Text = "Approved and appended to the board."
+                if ($txtStatus) { $txtStatus.Text = "Approved human proposal and appended it to the board." }
+                Sync-HumanProposalUi -BoardPath $BoardPath
+            } else {
+                $lblResult.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#F38BA8")
+                $lblResult.Text = "Could not approve: $($res.Reason)"
+            }
+        }.GetNewClosure())
+        $btnDeny.add_Click({
+            if (-not (Test-ActiveClientIsLead)) { return }
+            $res = Deny-HumanProposal -BoardPath $BoardPath -RequestId $RequestId
+            if ($res.Ok) {
+                $btnApp.IsEnabled = $false
+                $btnDeny.IsEnabled = $false
+                $lblResult.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#F9E2AF")
+                $lblResult.Text = "Denied. The board was not changed."
+                if ($txtStatus) { $txtStatus.Text = "Denied human proposal; the board was not changed." }
+                Sync-HumanProposalUi -BoardPath $BoardPath
+            } else {
+                $lblResult.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#F38BA8")
+                $lblResult.Text = "Could not deny: $($res.Reason)"
+            }
+        }.GetNewClosure())
+        [void]$card.Children.Add($row)
+        $border.Child = $card
+        [void]$sp.Children.Add($border)
+    }
+    $btnClose = New-Object System.Windows.Controls.Button
+    $btnClose.Content = "Close"
+    $btnClose.Padding = New-Object System.Windows.Thickness(12, 4, 12, 4)
+    $btnClose.HorizontalAlignment = "Right"
+    $btnClose.Margin = "0,4,0,0"
+    $btnClose.add_Click({ $dlg.Close() }.GetNewClosure())
+    [void]$sp.Children.Add($btnClose)
+    $scroll.Content = $sp
+    $dlg.Content = $scroll
+    [void]$dlg.ShowDialog()
+    Sync-HumanProposalUi -BoardPath $BoardPath
+}
+
+if ($btnHumanProposals) {
+    $btnHumanProposals.add_Click({ Show-HumanProposalsWindow })
+}
+
 function Show-ClientIdentityChooser {
     param([string]$BoardPath = $script:BlackboardPath)
     if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
@@ -7616,6 +8688,7 @@ function Show-ClientIdentityChooser {
     $humans = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.kind -eq 'lead' -or $_.kind -eq 'human' })
     if ($humans.Count -eq 0) { return }
     $curId = Get-LocalHumanIdentity -BoardPath $BoardPath
+    $lockState = Read-LeadBoardLock -BoardPath $BoardPath
 
     $dlg = New-Object System.Windows.Window
     $dlg.Title = "This Client's Human Identity (Local Only)"
@@ -7654,6 +8727,11 @@ function Show-ClientIdentityChooser {
 
     $note = New-Object System.Windows.Controls.TextBlock
     $note.Text = "Convenience guard against accidental Lead edits — not authentication/access control."
+    if ($lockState.Exists -and $lockState.Valid) {
+        $note.Text += " Lead is locked to the board creator's key; choosing Lead requires that key or a copy of it."
+    } elseif ($lockState.Exists) {
+        $note.Text += " The Lead lock file is invalid; Lead claiming is blocked until it is repaired."
+    }
     $note.FontSize = 10
     $note.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6ADC8")
     $note.TextWrapping = "Wrap"
@@ -7669,6 +8747,24 @@ function Show-ClientIdentityChooser {
     $btnSave.add_Click({
         if ($cb.SelectedItem -and $cb.SelectedItem.Tag) {
             $chosenId = [string]$cb.SelectedItem.Tag
+            $chosenPart = @($humans | Where-Object { $_.id -eq $chosenId }) | Select-Object -First 1
+            if ($chosenPart -and $chosenPart.kind -eq 'lead' -and $lockState.Exists) {
+                if (-not $lockState.Valid) {
+                    [System.Windows.MessageBox]::Show("The Lead lock file is invalid. Lead claiming is blocked.", "Lead Lock") | Out-Null
+                    return
+                }
+                $existingKey = Get-LocalLeadKey -BoardPath $BoardPath
+                if (-not (Test-LeadBoardKey -BoardPath $BoardPath -Key $existingKey)) {
+                    $enteredKey = [Microsoft.VisualBasic.Interaction]::InputBox("This board's Lead role is locked. Paste the Lead key for this board:", "Lead Key Required", "")
+                    $enteredKey = ([string]$enteredKey).Trim()
+                    if (-not $enteredKey) { return }
+                    if (-not (Test-LeadBoardKey -BoardPath $BoardPath -Key $enteredKey)) {
+                        [System.Windows.MessageBox]::Show("That Lead key does not match this board's lock.", "Invalid Lead Key") | Out-Null
+                        return
+                    }
+                    [void](Set-LocalLeadKey -BoardPath $BoardPath -BoardId ([string]$lockState.Lock.boardId) -Key $enteredKey)
+                }
+            }
             [void](Save-LocalHumanIdentity -BoardPath $BoardPath -ParticipantId $chosenId)
             $freshRaw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
             $newId = Resolve-ActiveClientIdentity -BoardPath $BoardPath -Raw $freshRaw
@@ -9114,11 +10210,25 @@ function Invoke-AdoptFolderDialog {
     $fbd.ShowNewFolderButton = $true
     if ($fbd.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
     $root = Get-ProjectRootFromTarget $fbd.SelectedPath
+    $adoptWasLead = Test-ActiveClientIsLead
+    $adoptBoardPath = Get-ProjectBoardPath $root
+    $adoptWasMissing = -not (Test-Path -LiteralPath $adoptBoardPath)
     $result = Initialize-AdoptedBoard $root
     if (-not $result) { return }
     Register-Project -Path $root | Out-Null
+    if ($adoptWasMissing -and $adoptWasLead) {
+        [void](Save-LocalHumanIdentity -BoardPath $adoptBoardPath -ParticipantId 'human-1')
+    }
     Set-ActiveBlackboardPath -targetPath (Get-ProjectBoardPath $root)
-    if ($txtStatus) { $txtStatus.Text = "Adopted folder ($result)." }
+    if ($adoptWasMissing -and $adoptWasLead) {
+        $adoptLock = Enable-LeadBoardLock -BoardPath $script:BlackboardPath
+        if ($adoptLock.Ok) {
+            Load-BlackboardIntoUI
+            if ($txtStatus) { $txtStatus.Text = "Adopted folder ($result); Lead role locked to this PC's key." }
+        } elseif ($txtStatus) {
+            $txtStatus.Text = "Adopted folder ($result); Lead lock not created: $($adoptLock.Reason)"
+        }
+    } elseif ($txtStatus) { $txtStatus.Text = "Adopted folder ($result)." }
 }
 
 if ($btnAdoptFolder) { $btnAdoptFolder.add_Click({ Invoke-AdoptFolderDialog }) }
@@ -9781,6 +10891,8 @@ $timer.add_Tick({
     }
     # The join-request sidecar changes without touching blackboard.md; poll it on every timer tick so the Lead sees arrivals.
     Poll-JoinRequestsUi
+    # Human proposals are another sidecar that can change without a board edit.
+    Poll-HumanProposalUi
 })
 $timer.Start()
 
@@ -12998,6 +14110,7 @@ DS-PAD-UNCHANGED
         $deny2 = Deny-JoinRequest -BoardPath $h18Board -RequestId $jr2.RequestId
         $afterJrBoard = [System.IO.File]::ReadAllText($h18Board, [System.Text.Encoding]::UTF8)
         $pAlex = @(Get-BoardParticipants -Raw $afterJrBoard | Where-Object { $_.id -eq 'human-3' }) | Select-Object -First 1
+        $alexAccess = Get-HumanAccessLevel -BoardPath $h18Board -ParticipantId 'human-3'
         # Simulate Alex's client polling after approval: auto-promotes local pendingJoinRequestId -> human-3.
         $pc3Dir = Join-Path $hum18Dir "pc3"; New-Item -ItemType Directory -Path $pc3Dir -Force | Out-Null
         $script:UserConfigDir  = $pc3Dir
@@ -13013,6 +14126,7 @@ DS-PAD-UNCHANGED
         $hum26Ok = $jr1.Ok -and $jr2.Ok -and ($jrPend.Count -eq 2) -and
                    $app1.Ok -and ($app1.AssignedId -eq 'human-3') -and $deny2.Ok -and
                    ($pAlex -and $pAlex.name -eq 'Alex' -and $pAlex.color -eq '#F5C2E7') -and
+                   ($alexAccess -eq 'read') -and
                    ($alexId.State -eq 'human' -and $alexId.Id -eq 'human-3') -and
                    $app3.Ok -and ($app3.AssignedId -eq 'human-4') -and
                    (-not $app4.Ok -and $app4.Reason -eq 'no_free_slots')
@@ -13059,7 +14173,7 @@ DS-PAD-UNCHANGED
         $invNames = @(Get-MainWindowInteractiveControlNames)
         $pol = Get-ClientIdentityControlPolicy
         $unclassified = @($invNames | Where-Object { -not $pol.ContainsKey($_) })
-        $mustBeLead = @('btnRepromptCursor','btnRepromptGemini','btnRepromptBoth','btnPromoteSeat1','btnPromoteSeat2','cbPhase','cbPresets','btnUpdateController','btnRelaunch','btnSwitchBoard','btnSwitchBoardSource','cbRecentBoards')
+        $mustBeLead = @('btnRepromptCursor','btnRepromptGemini','btnRepromptBoth','btnPromoteSeat1','btnPromoteSeat2','cbPhase','cbPresets','btnUpdateController','btnSwitchBoard','btnSwitchBoardSource','cbRecentBoards')
         $leadClassOk = (@($mustBeLead | Where-Object { $pol[$_] -ne 'lead_only' }).Count -eq 0)
         $stateMismatches = [System.Collections.Generic.List[string]]::new()
         $testStates = @(
@@ -13079,6 +14193,7 @@ DS-PAD-UNCHANGED
                     'always_safe_readonly' { $true }
                     'local_ui_only'        { $true }
                     'lead_only'            { ($st.Id.State -eq 'lead') }
+                    'relaunch_safe'        { ($st.Id.State -eq 'lead' -or $st.Id.State -eq 'human') }
                     'human_slot_or_escalate' {
                         if ($n -eq 'rbPause' -or $n -eq 'rbStop') {
                             ($st.Id.State -eq 'lead' -or $st.Id.State -eq 'human')
@@ -13137,7 +14252,7 @@ DS-PAD-UNCHANGED
             $script:DiskScriptIsNewer = $false
             $script:NewerScriptSinceUtc = $null
             Sync-CodexNewChatState -seat1 'Cursor' -seat2 'Antigravity' -target 'Both'
-            $humanFeatureSetterOk = (-not $chkNewChatKickoff.IsEnabled) -and (-not (Test-RelaunchButtonAllowed))
+            $humanFeatureSetterOk = (-not $chkNewChatKickoff.IsEnabled) -and (Test-RelaunchButtonAllowed)
 
             # Lead + active AI script write lock: Apply must keep btnRelaunch disabled, including across an identity round-trip.
             Apply-ClientIdentityUiState -Identity $leadIdentityObj
@@ -13151,7 +14266,10 @@ DS-PAD-UNCHANGED
             $script:DiskScriptIsNewer = $false
             $script:NewerScriptSinceUtc = $null
             Apply-ClientIdentityUiState -Identity $leadIdentityObj
-            $relaunchLockOk = $leadLocked -and $roundTripLocked -and $btnRelaunch.IsEnabled
+            Apply-ClientIdentityUiState -Identity $humanIdentityObj
+            $humanRelaunchUnlocked = $btnRelaunch.IsEnabled -and (Test-RelaunchButtonAllowed)
+            Apply-ClientIdentityUiState -Identity $leadIdentityObj
+            $relaunchLockOk = $leadLocked -and $roundTripLocked -and $btnRelaunch.IsEnabled -and $humanRelaunchUnlocked
 
             # Lead + Codex kickoff target: Apply must keep chkNewChatKickoff disabled, including after an identity round-trip.
             $codexIdxForH27 = $cbSeat1Client.Items.IndexOf('Codex')
@@ -13233,6 +14351,204 @@ DS-PAD-UNCHANGED
 } finally {
     if (Test-Path -LiteralPath $h27Dir) { Remove-Item -LiteralPath $h27Dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
+
+    # HUM30: a second human submits prompt/steering proposals; only a Lead approval appends to the board.
+    $hum30Dir = Join-Path ([System.IO.Path]::GetTempPath()) ("bb-hum30-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $hum30Dir -Force | Out-Null
+    try {
+        $hum30Board = Join-Path $hum30Dir "blackboard.md"
+        $hum30Seed = @(
+            "# Dual-Session Agent Blackboard",
+            "",
+            '> **Flow Control**: `🟢 GO`',
+            '> **Project Phase**: `discuss`',
+            "",
+            "## Agent Roles & Safety",
+            "",
+            "| Participant | Active Role | Status | Sign-off (Complete) |",
+            "|-------------|-------------|--------|---------------------|",
+            '| **Alice (Lead)** | `lead` | Active | [ ] | <!-- id:human-1 -->',
+            '| **Bob** | `co-reviewer` | Active | [ ] | <!-- id:human-2 -->',
+            '| **Cursor** | `advise` | Active | [ ] |',
+            '| **Antigravity** | `advise` | Active | [ ] |',
+            "",
+            "## Current Objective & Prompt",
+            "",
+            "Existing prompt.",
+            "",
+            "---",
+            "",
+            "## Alignment & Agreed Decisions",
+            "",
+            "- **Agreed**: [AG-1] Keep this alignment.",
+            "",
+            "---",
+            "",
+            "## Bugs",
+            "",
+            "_None_",
+            "",
+            "---",
+            "",
+            "## Working Notes & Scratchpads",
+            "",
+            "### Alice (Lead)",
+            "- Existing steering note.",
+            "",
+            "### Cursor Scratchpad",
+            "- Keep cursor pad.",
+            "",
+            "### Bob",
+            "- Keep Bob pad."
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($hum30Board, $hum30Seed, (New-Object System.Text.UTF8Encoding($false)))
+        $hum30Before = [System.IO.File]::ReadAllText($hum30Board, [System.Text.Encoding]::UTF8)
+
+        $hum30Prompt = Submit-HumanProposal -BoardPath $hum30Board -Kind 'prompt' -Text "Approve this prompt.`nSecond prompt line." -ParticipantId 'human-2' -ClientId 'cli-hum30'
+        $hum30Steer = Submit-HumanProposal -BoardPath $hum30Board -Kind 'steering' -Text "Approve this steering note." -ParticipantId 'human-2' -ClientId 'cli-hum30'
+        $hum30Lead = Submit-HumanProposal -BoardPath $hum30Board -Kind 'prompt' -Text "Lead cannot be an author." -ParticipantId 'human-1' -ClientId 'cli-hum30'
+        $hum30Duplicate = Submit-HumanProposal -BoardPath $hum30Board -Kind 'prompt' -Text "Approve this prompt.`nSecond prompt line." -ParticipantId 'human-2' -ClientId 'cli-hum30'
+        $hum30Pending = @(Get-PendingHumanProposals -BoardPath $hum30Board)
+        $hum30SubmittedOnly = ([System.IO.File]::ReadAllText($hum30Board, [System.Text.Encoding]::UTF8) -eq $hum30Before)
+        $hum30SubmitOk = $hum30Prompt.Ok -and $hum30Steer.Ok -and (-not $hum30Lead.Ok) -and ($hum30Lead.Reason -eq 'invalid_author') -and
+            $hum30Duplicate.Ok -and ($hum30Duplicate.Reason -eq 'duplicate') -and ($hum30Duplicate.ProposalId -eq $hum30Prompt.ProposalId) -and
+            ($hum30Pending.Count -eq 2) -and $hum30SubmittedOnly -and
+            (@($hum30Pending | Where-Object { $_.authorName -eq 'Bob' -and $_.kind -eq 'prompt' }).Count -eq 1)
+
+        $hum30ApprovePrompt = Approve-HumanProposal -BoardPath $hum30Board -RequestId $hum30Prompt.ProposalId
+        $hum30ApproveSteer = Approve-HumanProposal -BoardPath $hum30Board -RequestId $hum30Steer.ProposalId
+        $hum30After = [System.IO.File]::ReadAllText($hum30Board, [System.Text.Encoding]::UTF8)
+        $hum30PromptBody = Get-LastMarkdownBody $hum30After '##\s+Current Objective\s*&\s*Prompt'
+        $hum30SteerBody = Get-LastMarkdownBody $hum30After '###\s+Alice\s+\(Lead\)'
+        $hum30DupApprove = Approve-HumanProposal -BoardPath $hum30Board -RequestId $hum30Prompt.ProposalId
+        $hum30DupDeny = Deny-HumanProposal -BoardPath $hum30Board -RequestId $hum30Steer.ProposalId
+        $hum30ApproveOk = $hum30ApprovePrompt.Ok -and $hum30ApproveSteer.Ok -and
+            ($hum30PromptBody -match 'Existing prompt\.') -and ($hum30PromptBody -match 'Approve this prompt\.') -and ($hum30PromptBody -match 'Second prompt line\.') -and
+            ($hum30SteerBody -match 'Existing steering note\.') -and ($hum30SteerBody -match 'Approve this steering note\.') -and
+            ($hum30PromptBody -notmatch 'Approve this steering note\.') -and ($hum30SteerBody -notmatch 'Approve this prompt\.') -and
+            ($hum30After -match 'Keep cursor pad\.') -and ($hum30After -match 'Keep Bob pad\.') -and
+            ($hum30After -match '(?m)^\|\s*\*\*Bob\*\*\s*\|\s*`co-reviewer`') -and
+            ($hum30After.Contains("`r`n") -and ($hum30After -notmatch '(?<!\r)\n')) -and
+            (-not $hum30DupApprove.Ok) -and ($hum30DupApprove.Reason -eq 'not_pending') -and (-not $hum30DupDeny.Ok) -and
+            (@(Get-PendingHumanProposals -BoardPath $hum30Board).Count -eq 0)
+        if ($hum30SubmitOk -and $hum30ApproveOk) {
+            Add-Pass "HUM30_HUMAN_PROPOSAL_APPROVAL"
+        } else {
+            Add-Fail "HUM30_HUMAN_PROPOSAL_APPROVAL submit=$hum30SubmitOk approve=$hum30ApproveOk pendingBefore=$($hum30Pending.Count) lead=$($hum30Lead.Reason) dup=$($hum30Duplicate.Reason) promptApprove=$($hum30ApprovePrompt.Reason) steerApprove=$($hum30ApproveSteer.Reason) dupApprove=$($hum30DupApprove.Reason)"
+        }
+
+        $hum30DenySubmit = Submit-HumanProposal -BoardPath $hum30Board -Kind 'steering' -Text "DO NOT ADD THIS STEERING NOTE" -ParticipantId 'human-2' -ClientId 'cli-hum30'
+        $hum30Deny = Deny-HumanProposal -BoardPath $hum30Board -RequestId $hum30DenySubmit.ProposalId
+        $hum30AfterDeny = [System.IO.File]::ReadAllText($hum30Board, [System.Text.Encoding]::UTF8)
+        $hum30DenyOk = $hum30DenySubmit.Ok -and $hum30Deny.Ok -and ($hum30AfterDeny -eq $hum30After) -and ($hum30AfterDeny -notmatch 'DO NOT ADD THIS') -and
+            (@(Get-PendingHumanProposals -BoardPath $hum30Board).Count -eq 0)
+        $hum30CapSubmits = @()
+        for ($hum30i = 1; $hum30i -le $script:MaxPendingHumanProposals; $hum30i++) {
+            $hum30CapSubmits += Submit-HumanProposal -BoardPath $hum30Board -Kind 'prompt' -Text "Cap test proposal $hum30i" -ParticipantId 'human-2' -ClientId 'cli-hum30'
+        }
+        $hum30CapHit = Submit-HumanProposal -BoardPath $hum30Board -Kind 'prompt' -Text "Cap overflow proposal" -ParticipantId 'human-2' -ClientId 'cli-hum30'
+        $hum30Policy = Get-ClientIdentityControlPolicy
+        $hum30Button = $window.FindName("btnHumanProposals")
+        $hum30GiDir = Join-Path $hum30Dir "gitignore-target"
+        New-Item -ItemType Directory -Path $hum30GiDir -Force | Out-Null
+        [void](Add-BoardGitignoreRules $hum30GiDir)
+        $hum30GiText = [System.IO.File]::ReadAllText((Join-Path $hum30GiDir ".gitignore"), [System.Text.Encoding]::UTF8)
+        $hum30GiOk = ($hum30GiText -match '(?m)^\.ai/human-proposals\.json\s*$') -and ($hum30GiText -match '(?m)^\.ai/human-proposals\.json\.bak\s*$')
+        $hum30CapOk = (@($hum30CapSubmits | Where-Object { -not $_.Ok }).Count -eq 0) -and (-not $hum30CapHit.Ok) -and ($hum30CapHit.Reason -eq 'pending_limit') -and
+            ($hum30Policy['btnHumanProposals'] -eq 'lead_only') -and ($hum30Button -ne $null) -and $hum30GiOk
+        if ($hum30DenyOk -and $hum30CapOk) {
+            Add-Pass "HUM30_HUMAN_PROPOSAL_DENY_CAP_AND_POLICY"
+        } else {
+            Add-Fail "HUM30_HUMAN_PROPOSAL_DENY_CAP_AND_POLICY deny=$hum30DenyOk cap=$hum30CapOk hit=$($hum30CapHit.Reason) submits=$($hum30CapSubmits.Count)"
+        }
+    } finally {
+        if (Test-Path -LiteralPath $hum30Dir) { Remove-Item -LiteralPath $hum30Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # HUM31: Lead-controlled human access levels and optional Lead-role key lock.
+    $hum31Dir = Join-Path ([System.IO.Path]::GetTempPath()) ("bb-hum31-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $hum31Dir -Force | Out-Null
+    $origH31UcDir = $script:UserConfigDir
+    $origH31UcPath = $script:UserConfigPath
+    $origH31Identity = $script:ActiveClientIdentity
+    try {
+        $hum31Board = Join-Path $hum31Dir "blackboard.md"
+        [System.IO.File]::WriteAllText($hum31Board, $hum30Seed, (New-Object System.Text.UTF8Encoding($false)))
+        $hum31PromptBase = Remove-DanglingSeparators (Get-LastMarkdownBody $hum30Seed '##\s+Current Objective\s*&\s*Prompt')
+        $hum31SteerBase = Get-LastMarkdownBody $hum30Seed '###\s+Alice\s+\(Lead\)'
+
+        $hum31ReadSet = Set-HumanAccessLevel -BoardPath $hum31Board -ParticipantId 'human-2' -Level 'read'
+        $hum31ReadSubmit = Submit-HumanProposal -BoardPath $hum31Board -Kind 'prompt' -Text "Read access must not submit." -ParticipantId 'human-2'
+        $hum31ReadEdit = Save-HumanManagedEdits -BoardPath $hum31Board -ParticipantId 'human-2' -PromptText $hum31PromptBase -SteeringText $hum31SteerBase -ExpectedPrompt $hum31PromptBase -ExpectedSteering $hum31SteerBase
+        $hum31ReadOk = $hum31ReadSet.Ok -and ($hum31ReadSubmit.Reason -eq 'access_denied') -and ($hum31ReadEdit.Reason -eq 'access_denied')
+
+        $hum31ApprovalSet = Set-HumanAccessLevel -BoardPath $hum31Board -ParticipantId 'human-2' -Level 'approval'
+        $hum31ApprovalSubmit = Submit-HumanProposal -BoardPath $hum31Board -Kind 'prompt' -Text "Approval access can submit." -ParticipantId 'human-2'
+        $hum31ApprovalEdit = Save-HumanManagedEdits -BoardPath $hum31Board -ParticipantId 'human-2' -PromptText "No direct edit yet." -SteeringText $hum31SteerBase -ExpectedPrompt $hum31PromptBase -ExpectedSteering $hum31SteerBase
+        $hum31ApprovalOk = $hum31ApprovalSet.Ok -and $hum31ApprovalSubmit.Ok -and ($hum31ApprovalEdit.Reason -eq 'access_denied')
+
+        $hum31EditSet = Set-HumanAccessLevel -BoardPath $hum31Board -ParticipantId 'human-2' -Level 'edit'
+        $hum31BeforeDirectRaw = [System.IO.File]::ReadAllText($hum31Board, [System.Text.Encoding]::UTF8)
+        $hum31BeforePrompt = Remove-DanglingSeparators (Get-LastMarkdownBody $hum31BeforeDirectRaw '##\s+Current Objective\s*&\s*Prompt')
+        $hum31BeforeSteer = Get-LastMarkdownBody $hum31BeforeDirectRaw '###\s+Alice\s+\(Lead\)'
+        $hum31Direct = Save-HumanManagedEdits -BoardPath $hum31Board -ParticipantId 'human-2' -PromptText "Edited prompt for Bob.`nSecond line." -SteeringText "Edited steering for Bob." -ExpectedPrompt $hum31PromptBase -ExpectedSteering $hum31SteerBase
+        $hum31AfterDirect = [System.IO.File]::ReadAllText($hum31Board, [System.Text.Encoding]::UTF8)
+        $hum31DirectPrompt = Remove-DanglingSeparators (Get-LastMarkdownBody $hum31AfterDirect '##\s+Current Objective\s*&\s*Prompt')
+        $hum31DirectSteer = Get-LastMarkdownBody $hum31AfterDirect '###\s+Alice\s+\(Lead\)'
+        $hum31Conflict = Save-HumanManagedEdits -BoardPath $hum31Board -ParticipantId 'human-2' -PromptText "Stale overwrite." -SteeringText "Stale overwrite." -ExpectedPrompt $hum31PromptBase -ExpectedSteering $hum31SteerBase
+        $hum31DirectOk = $hum31EditSet.Ok -and $hum31Direct.Ok -and
+            ($hum31DirectPrompt -match 'Edited prompt for Bob\.') -and ($hum31DirectPrompt -match 'Second line\.') -and
+            ($hum31DirectSteer -match 'Edited steering for Bob\.') -and
+            ($hum31AfterDirect -match 'Keep Bob pad\.') -and ($hum31AfterDirect -match 'Keep cursor pad\.') -and
+            (-not $hum31Conflict.Ok) -and ($hum31Conflict.Reason -eq 'conflict')
+        if ($hum31ReadOk -and $hum31ApprovalOk -and $hum31DirectOk) {
+            Add-Pass "HUM31_HUMAN_ACCESS_LEVELS"
+        } else {
+            Add-Fail "HUM31_HUMAN_ACCESS_LEVELS read=$hum31ReadOk approval=$hum31ApprovalOk direct=$hum31DirectOk readSubmit=$($hum31ReadSubmit.Reason) readEdit=$($hum31ReadEdit.Reason) approvalEdit=$($hum31ApprovalEdit.Reason) directReason=$($hum31Direct.Reason) conflict=$($hum31Conflict.Reason) promptMatch=$($hum31DirectPrompt -match 'Edited prompt for Bob\.') steerMatch=$($hum31DirectSteer -match 'Edited steering for Bob\.') pEq=$($hum31PromptBase -eq $hum31BeforePrompt) sEq=$($hum31SteerBase -eq $hum31BeforeSteer) pBaseLen=$($hum31PromptBase.Length) pNowLen=$($hum31BeforePrompt.Length) sBaseLen=$($hum31SteerBase.Length) sNowLen=$($hum31BeforeSteer.Length)"
+        }
+
+        $hum31Home = Join-Path $hum31Dir "home"
+        New-Item -ItemType Directory -Path $hum31Home -Force | Out-Null
+        $script:UserConfigDir = $hum31Home
+        $script:UserConfigPath = Join-Path $hum31Home "config.json"
+        [void](Save-LocalHumanIdentity -BoardPath $hum31Board -ParticipantId 'human-1')
+        $hum31LegacyState = (Resolve-ActiveClientIdentity -BoardPath $hum31Board -Raw $hum30Seed).State
+        $script:ActiveClientIdentity = [PSCustomObject]@{ State='human'; Id='human-2'; Name='Bob'; Color='#89B4FA'; ActorKind='human' }
+        $hum31NotLead = Enable-LeadBoardLock -BoardPath $hum31Board
+        $script:ActiveClientIdentity = [PSCustomObject]@{ State='lead'; Id='human-1'; Name='Alice (Lead)'; Color='#F9E2AF'; ActorKind='lead' }
+        $hum31Create = Enable-LeadBoardLock -BoardPath $hum31Board
+        $hum31LockState = Read-LeadBoardLock -BoardPath $hum31Board
+        $hum31LocalKey = Get-LocalLeadKey -BoardPath $hum31Board
+        $hum31LockRaw = [System.IO.File]::ReadAllText((Get-LeadLockPath -BoardPath $hum31Board), [System.Text.Encoding]::UTF8)
+        $hum31KeyValid = Test-LeadBoardKey -BoardPath $hum31Board -Key $hum31LocalKey
+        $hum31KeyWrong = Test-LeadBoardKey -BoardPath $hum31Board -Key 'not-the-key'
+        $hum31Again = Enable-LeadBoardLock -BoardPath $hum31Board
+        $hum31AfterLock = (Resolve-ActiveClientIdentity -BoardPath $hum31Board -Raw $hum30Seed).State
+        $hum31NoSecretInShared = ($hum31LocalKey.Length -gt 20) -and ($hum31LockRaw -notmatch [regex]::Escape($hum31LocalKey)) -and ($hum31LockRaw -match '"verifier"')
+
+        $hum31Home2 = Join-Path $hum31Dir "home2"
+        New-Item -ItemType Directory -Path $hum31Home2 -Force | Out-Null
+        $script:UserConfigDir = $hum31Home2
+        $script:UserConfigPath = Join-Path $hum31Home2 "config.json"
+        [void](Save-LocalHumanIdentity -BoardPath $hum31Board -ParticipantId 'human-1')
+        $hum31NoKeyState = (Resolve-ActiveClientIdentity -BoardPath $hum31Board -Raw $hum30Seed).State
+        $hum31Import = Set-LocalLeadKey -BoardPath $hum31Board -BoardId ([string]$hum31LockState.Lock.boardId) -Key $hum31LocalKey
+        $hum31WithKeyState = (Resolve-ActiveClientIdentity -BoardPath $hum31Board -Raw $hum30Seed).State
+        $hum31LockOk = ($hum31LegacyState -eq 'lead') -and (-not $hum31NotLead.Ok -and $hum31NotLead.Reason -eq 'lead_only') -and
+            $hum31Create.Ok -and $hum31LockState.Exists -and $hum31LockState.Valid -and $hum31KeyValid -and (-not $hum31KeyWrong) -and
+            (-not $hum31Again.Ok -and $hum31Again.Reason -eq 'already_locked') -and ($hum31AfterLock -eq 'lead') -and
+            $hum31NoSecretInShared -and ($hum31NoKeyState -eq 'stale') -and $hum31Import -and ($hum31WithKeyState -eq 'lead')
+        if ($hum31LockOk) {
+            Add-Pass "HUM31_LEAD_KEY_LOCK_AND_LEGACY_UPGRADE"
+        } else {
+            Add-Fail "HUM31_LEAD_KEY_LOCK_AND_LEGACY_UPGRADE legacy=$hum31LegacyState notLead=$($hum31NotLead.Reason) create=$($hum31Create.Reason) valid=$($hum31LockState.Valid) key=$hum31KeyValid wrong=$hum31KeyWrong again=$($hum31Again.Reason) after=$hum31AfterLock secret=$hum31NoSecretInShared noKey=$hum31NoKeyState import=$hum31Import withKey=$hum31WithKeyState"
+        }
+    } finally {
+        $script:UserConfigDir = $origH31UcDir
+        $script:UserConfigPath = $origH31UcPath
+        $script:ActiveClientIdentity = $origH31Identity
+        if (Test-Path -LiteralPath $hum31Dir) { Remove-Item -LiteralPath $hum31Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 
 if ($fails.Count -eq 0) { Add-Pass "ALL"; return 0 }
     Add-Fail ("count " + $fails.Count)

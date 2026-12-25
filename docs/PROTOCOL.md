@@ -82,6 +82,20 @@ Intermediate advances do not commit or push git; final shipping remains safely o
 
 The Kickoff panel includes an **⇄ Auto-Switch** checkbox (`chkAutoSwitchSeat`, default off). When enabled, successfully copying or sending a prompt to `Seat 1` automatically flips the target dropdown to `Seat 2`, and vice versa. When the target is set to `Both`, Auto-Switch remains inactive.
 
+### Second-Human Prompt & Steering Proposals
+
+Second humans (`human-2`..`human-4`) remain read-only on the Lead-owned Objective, Alignment, and Human Steering Notes editors. Their Lead-controlled access level is stored in the shared, gitignored `.ai/human-access.json`: `read`, `approval` (legacy missing-entry default), or `edit`. New join approvals write `read`. Only `approval` and `edit` may submit a **prompt** proposal (append to `Current Objective & Prompt`) or a **steering** proposal (append to `Human Steering Notes`) for Lead review. `edit` also enables direct editors for those two sections in the participant dialog; saves are lease-protected, compare the expected disk bodies, and refuse concurrent changes. Unknown access values fail closed to `read`. Access never grants Lead-only identity, approval, phase, Close Project, or update controls.
+
+Proposals live in the gitignored `.ai/human-proposals.json` sidecar alongside the board; the author is resolved from the board participant row, not supplied as free text.
+
+Only the Human Lead's **Proposals (N)** button opens the review dialog. **Approve & add to board** appends the proposal text to the chosen existing section under the board lease and marks the proposal approved; **Deny** changes only the sidecar and leaves the board unchanged. A repeated approval is refused, and a pending proposal whose author has been removed cannot be approved. Pending proposals are capped at eight, resolved history retains the most recent twenty, and a proposal is limited to 8,000 characters. The local identity remains self-asserted; Lead review is the approval gate, not authentication.
+
+**Relaunch** is available to the Lead and to human co-reviewers (not unset/stale identities). A non-Lead relaunch never saves shared board state; **Update App** remains Lead-only.
+
+### Lead Lock and Board ID
+
+New boards created as Lead get a random board ID and Lead key. Only a salted verifier is shared in the gitignored `.ai/lead-lock.json`; the key stays in local `$HOME\.blackboard\lead-keys.json`. On a locked board, claiming the Lead identity requires a matching local or entered key. Legacy boards without `.ai/lead-lock.json` keep the old unlocked behaviour; the Lead can explicitly run **Lock Lead role to this PC** to upgrade one. Missing or invalid lock metadata never hides the board: H2 access continues, while Lead claiming fails closed until the key is imported or the file is repaired. This is an accident guard on a writable shared folder, not authentication or a filesystem access-control boundary.
+
 ### Scratchpad Edits & Line Endings (HUM8)
 
 Agents must only modify bytes under their own `### <Seat> Scratchpad` heading (plus their own `Sign-off (Complete)` cell when closing) and must preserve the file's existing line endings (`CRLF` vs `LF`). **Rendered-identical reformatting of untouched sections or EOL conversion across the file is still a violation.** Use `pwsh .\scripts\board-append.ps1 -Seat "<Seat>" -Text "..." -Verify` as the sanctioned way to append a scratchpad note.
