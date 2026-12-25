@@ -10352,6 +10352,8 @@ try {
 }
 
 # HUM29: DeepSeek Harness composer focus & insertion verification
+$origFocusShim = $script:HeadlessFocusShim
+$origFocusOk = $script:HeadlessFocusOk
 $origSendShim = $script:HeadlessSendKeysShim
 $origClickShim = $script:HeadlessClickShim
 $origDshFocusShim = $script:HeadlessDshFocusShim
@@ -10359,6 +10361,8 @@ $origDshValShim = $script:HeadlessDshValueShim
 $origDshVal = $script:HeadlessDshValue
 $origSentinel = $script:HeadlessPasteSentinel
 try {
+    $script:HeadlessFocusShim = $true
+    $script:HeadlessFocusOk = $true
     $script:HeadlessSendKeysShim = $true
     $script:HeadlessClickShim = $true
     $script:HeadlessDshFocusShim = $true
@@ -10370,7 +10374,7 @@ try {
     $script:HeadlessDshFocusOk = $false
     $script:HeadlessDshValue = ""
     $okFocus = Send-AgentChatPaste -ClientName "DeepSeek" -newChat $false
-    if (-not $okFocus -and $script:SendKeysLog.Count -eq 0 -and $script:LastPasteStatus -notmatch '^ok' -and $script:HeadlessClickCalls -eq 0) {
+    if (-not $okFocus -and $script:SendKeysLog.Count -eq 0 -and $script:LastPasteStatus -match 'composer not focused' -and $script:HeadlessClickCalls -eq 0) {
         Add-Pass "HUM29_DSH_FOCUS"
     } else {
         Add-Fail "HUM29_DSH_FOCUS ok=$okFocus keys=$($script:SendKeysLog.Count) clicks=$($script:HeadlessClickCalls) status=$($script:LastPasteStatus)"
@@ -10403,6 +10407,8 @@ try {
         Add-Fail "HUM29_DSH_FIRST_PROMPT ok=$okFirst clicks=$($script:HeadlessClickCalls) keys=$($script:SendKeysLog -join ',') status=$($script:LastPasteStatus)"
     }
 } finally {
+    $script:HeadlessFocusShim = $origFocusShim
+    $script:HeadlessFocusOk = $origFocusOk
     $script:HeadlessSendKeysShim = $origSendShim
     $script:HeadlessClickShim = $origClickShim
     $script:HeadlessDshFocusShim = $origDshFocusShim
