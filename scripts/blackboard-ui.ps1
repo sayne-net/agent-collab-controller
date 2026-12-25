@@ -2028,10 +2028,12 @@ function Save-ClientConfiguration {
             }
             return [string]$cb.Text
         }
-        $r1Now = & $getComboVal $cbCursorRole
-        $r2Now = & $getComboVal $cbGeminiRole
-        if (-not [string]::IsNullOrWhiteSpace($r1Now)) { $cfg.role1 = $r1Now }
-        if (-not [string]::IsNullOrWhiteSpace($r2Now)) { $cfg.role2 = $r2Now }
+        if (-not $script:PreferSavedRolesOnStartup) {
+            $r1Now = & $getComboVal $cbCursorRole
+            $r2Now = & $getComboVal $cbGeminiRole
+            if (-not [string]::IsNullOrWhiteSpace($r1Now)) { $cfg.role1 = $r1Now }
+            if (-not [string]::IsNullOrWhiteSpace($r2Now)) { $cfg.role2 = $r2Now }
+        }
         if ($cbHumanCount -and $cbHumanCount.SelectedItem) {
             $hc = 1
             if ([int]::TryParse([string]$cbHumanCount.SelectedItem.Content, [ref]$hc) -and $hc -ge 1 -and $hc -le 4) {
