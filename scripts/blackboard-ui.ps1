@@ -2753,6 +2753,10 @@ function Populate-SeatClientDropdowns {
 function Confirm-DiscardUnsavedEdits {
     param([string]$actionName = "switching boards")
     if ($script:FormDirty) {
+        if (-not (Test-ActiveClientIsLead)) {
+            if ($txtStatus) { $txtStatus.Text = "Read-only client identity: unsaved edits were not saved to the shared board." }
+            return $true
+        }
         $res = [System.Windows.MessageBox]::Show(
             "You have unsaved changes in the Blackboard UI.`n`nDo you want to save before $actionName?`n`nYes = Save & Continue`nNo = Discard & Continue`nCancel = Stay here",
             "Unsaved Changes",
@@ -3392,7 +3396,12 @@ function Show-BlackboardViewer {
         Update-BlackboardViewer -force
     })
     
+    $btnViewerSave.IsEnabled = (Test-ActiveClientIsLead)
     $btnViewerSave.add_Click({
+        if (-not (Test-ActiveClientIsLead)) {
+            $script:ViewerStatus.Text = "Read-only: only Human (Lead) may save raw blackboard edits."
+            return
+        }
         try {
             if (-not (Lock-BoardLease $script:BlackboardPath)) {
                 $script:ViewerStatus.Text = "Board lease is held by another machine."
@@ -4288,7 +4297,12 @@ function Show-CompareTurnsViewer {
         }
     })
 
+    $btnPromote.IsEnabled = (Test-ActiveClientIsLead)
     $btnPromote.add_Click({
+        if (-not (Test-ActiveClientIsLead)) {
+            if ($script:CompareViewerStatus) { $script:CompareViewerStatus.Text = "Read-only: only Human (Lead) may promote lines to Alignment." }
+            return
+        }
         try {
             $raw = if (Test-Path $script:BlackboardPath) { [System.IO.File]::ReadAllText($script:BlackboardPath, [System.Text.Encoding]::UTF8) } else { "" }
             $s1 = Get-Seat1Client
@@ -4762,6 +4776,10 @@ function Promote-SelectedBulletToAlignment {
         [System.Windows.Controls.RichTextBox]$rtbSource,
         [string]$seatName
     )
+    if (-not (Test-ActiveClientIsLead)) {
+        if ($txtStatus) { $txtStatus.Text = "Read-only: only Human (Lead) may promote text to Alignment." }
+        return
+    }
     try {
         $selectedText = if ($rtbSource -and $rtbSource.Selection) { $rtbSource.Selection.Text.Trim() } else { "" }
         if ([string]::IsNullOrWhiteSpace($selectedText)) {
@@ -7003,15 +7021,19 @@ function Get-MainWindowInteractiveControlNames {
     return @($names | Sort-Object)
 }
 
+function Test-ActiveClientIsLead {
+    return ($null -ne $script:ActiveClientIdentity -and $script:ActiveClientIdentity.State -eq 'lead')
+}
+
 function Get-ClientIdentityControlPolicy {
     # Single shared source of truth consumed by BOTH Apply-ClientIdentityUiState and headless tests.
     # Buckets:
-    #   always_safe_readonly   - zero shared-board writes, zero external dispatches (enabled in all states)
-    #   local_ui_only          - local-only view/layout/app-maintenance prefs (enabled in all states)
+    #   always_safe_readonly   - zero shared-board writes, zero external dispatches (enabled in all states; viewer write buttons gated separately to Lead)
+    #   local_ui_only          - local-only view/layout preferences (enabled in all states; zero shared-board writes, zero git/pull/save side effects)
     #   human_slot_or_escalate - Lead: all; Human (H2-H4): own btnHumanN/chkSignHumanN + rbPause/rbStop; unset/stale: disabled
-    #   lead_only              - board writes, roles, dispatches, promotions, reprompts, issues, presets, reset, close, join approval
+    #   lead_only              - board writes, roles, dispatches, promotions, reprompts, issues, presets, reset, close, join approval, git update, relaunch, board switching
     return @{
-        # always_safe_readonly (7)
+        # always_safe_readonly (7) — viewer write actions inside btnViewText/btnViewCompare are strictly Lead-gated in their handlers
         btnClientIdentity      = 'always_safe_readonly'
         btnReloadBoard         = 'always_safe_readonly'
         btnOpenHistory         = 'always_safe_readonly'
@@ -7019,12 +7041,7 @@ function Get-ClientIdentityControlPolicy {
         btnViewCompare         = 'always_safe_readonly'
         btnViewDiff            = 'always_safe_readonly'
         btnViewText            = 'always_safe_readonly'
-        # local_ui_only (11)
-        btnRelaunch            = 'local_ui_only'
-        btnUpdateController    = 'local_ui_only'
-        btnSwitchBoard         = 'local_ui_only'
-        btnSwitchBoardSource   = 'local_ui_only'
-        cbRecentBoards         = 'local_ui_only'
+        # local_ui_only (6) — strictly local display/audio preferences
         chkAudioCue            = 'local_ui_only'
         chkEnableTooltips      = 'local_ui_only'
         chkShowAlignment       = 'local_ui_only'
@@ -7040,7 +7057,7 @@ function Get-ClientIdentityControlPolicy {
         chkSignHuman4          = 'human_slot_or_escalate'
         rbPause                = 'human_slot_or_escalate'
         rbStop                 = 'human_slot_or_escalate'
-        # lead_only (49)
+        # lead_only (54) — includes Update/Relaunch/SwitchBoard/RecentBoards (save/pull/registry side effects)
         btnAdoptFolder         = 'lead_only'
         btnApply               = 'lead_only'
         btnCloseProject        = 'lead_only'
@@ -7056,6 +7073,7 @@ function Get-ClientIdentityControlPolicy {
         btnPromoteNotes        = 'lead_only'
         btnPromoteSeat1        = 'lead_only'
         btnPromoteSeat2        = 'lead_only'
+        btnRelaunch            = 'lead_only'
         btnRepromptBoth        = 'lead_only'
         btnRepromptCursor      = 'lead_only'
         btnRepromptGemini      = 'lead_only'
@@ -7063,6 +7081,9 @@ function Get-ClientIdentityControlPolicy {
         btnSendKickoffPrompt   = 'lead_only'
         btnSubmitNoteItem      = 'lead_only'
         btnSubmitObjectiveItem = 'lead_only'
+        btnSwitchBoard         = 'lead_only'
+        btnSwitchBoardSource   = 'lead_only'
+        btnUpdateController    = 'lead_only'
         cbAutoStepMode         = 'lead_only'
         cbCursorRole           = 'lead_only'
         cbGeminiRole           = 'lead_only'
@@ -7071,6 +7092,7 @@ function Get-ClientIdentityControlPolicy {
         cbKickoffTarget        = 'lead_only'
         cbPhase                = 'lead_only'
         cbPresets              = 'lead_only'
+        cbRecentBoards         = 'lead_only'
         cbSeat1Client          = 'lead_only'
         cbSeat2Client          = 'lead_only'
         chkAutoSwitchSeat      = 'lead_only'
@@ -7132,27 +7154,39 @@ function Apply-ClientIdentityUiState {
     $inventory = Get-MainWindowInteractiveControlNames
     $allowLead = ($Identity.State -eq 'lead')
     $allowEscalate = ($Identity.State -eq 'lead' -or $Identity.State -eq 'human')
-    # Default-deny: disable every inventoried interactive control first, then re-enable strictly via policy grants.
+    # Default-deny: compute desired state (default $false), then assign ONLY when it differs (prevents focus drop on 2s sync ticks).
     foreach ($name in $inventory) {
         $ctl = if ($window) { $window.FindName($name) } else { $null }
         if (-not $ctl) { continue }
-        $ctl.IsEnabled = $false
+        $desired = $false
         $bucket = if ($policy.ContainsKey($name)) { $policy[$name] } else { 'unknown' }
         switch ($bucket) {
-            'always_safe_readonly' { $ctl.IsEnabled = $true }
-            'local_ui_only'        { $ctl.IsEnabled = $true }
-            'lead_only'            { $ctl.IsEnabled = $allowLead }
+            'always_safe_readonly' { $desired = $true }
+            'local_ui_only'        { $desired = $true }
+            'lead_only'            { $desired = $allowLead }
             'human_slot_or_escalate' {
                 if ($name -eq 'rbPause' -or $name -eq 'rbStop') {
-                    $ctl.IsEnabled = $allowEscalate
+                    $desired = $allowEscalate
                 } elseif ($name -match '^(?:btnHuman|chkSignHuman)([2-4])$') {
                     $slotId = "human-$($Matches[1])"
-                    $ctl.IsEnabled = $allowLead -or ($Identity.State -eq 'human' -and $Identity.Id -eq $slotId)
+                    $desired = $allowLead -or ($Identity.State -eq 'human' -and $Identity.Id -eq $slotId)
                 }
             }
             default {
-                # Unknown/unclassified control fails closed (stays disabled for non-Lead/unset/stale).
-                $ctl.IsEnabled = $false
+                $desired = $false
+            }
+        }
+        if ([bool]$ctl.IsEnabled -ne [bool]$desired) {
+            $ctl.IsEnabled = $desired
+        }
+    }
+    # Sync context-menu Promote items on AI response RichTextBoxes (not in named interactive inventory).
+    foreach ($rtb in @($rtbCursorLast, $rtbGeminiLast)) {
+        if ($rtb -and $rtb.ContextMenu) {
+            foreach ($mi in $rtb.ContextMenu.Items) {
+                if ($mi -and ([bool]$mi.IsEnabled -ne [bool]$allowLead)) {
+                    $mi.IsEnabled = $allowLead
+                }
             }
         }
     }
@@ -9481,9 +9515,13 @@ function Invoke-ControllerRelaunch {
         }
     }
     if (-not $force -and $script:FormDirty) {
-        $res = [System.Windows.MessageBox]::Show("You have unsaved changes in the Blackboard UI.`n`nDo you want to save before relaunching?`n`nYes = Save & Relaunch`nNo = Discard & Relaunch`nCancel = Stay here", "Unsaved Changes", [System.Windows.MessageBoxButton]::YesNoCancel, [System.Windows.MessageBoxImage]::Warning)
-        if ($res -eq [System.Windows.MessageBoxResult]::Cancel) { return }
-        if ($res -eq [System.Windows.MessageBoxResult]::Yes) { Save-BlackboardContent }
+        if (-not (Test-ActiveClientIsLead)) {
+            if ($txtStatus) { $txtStatus.Text = "Read-only client identity: relaunching without saving shared board." }
+        } else {
+            $res = [System.Windows.MessageBox]::Show("You have unsaved changes in the Blackboard UI.`n`nDo you want to save before relaunching?`n`nYes = Save & Relaunch`nNo = Discard & Relaunch`nCancel = Stay here", "Unsaved Changes", [System.Windows.MessageBoxButton]::YesNoCancel, [System.Windows.MessageBoxImage]::Warning)
+            if ($res -eq [System.Windows.MessageBoxResult]::Cancel) { return }
+            if ($res -eq [System.Windows.MessageBoxResult]::Yes) { Save-BlackboardContent }
+        }
     }
     
     $targetScript = if ($PSCommandPath) { $PSCommandPath } else { Join-Path $PSScriptRoot "blackboard-ui.ps1" }
@@ -9499,6 +9537,10 @@ function Invoke-ControllerRelaunch {
 }
 
 function Invoke-ControllerUpdate {
+    if (-not (Test-ActiveClientIsLead)) {
+        if ($txtStatus) { $txtStatus.Text = "Read-only: only Human (Lead) may pull controller updates." }
+        return
+    }
     if ($script:FormDirty) {
         $res = [System.Windows.MessageBox]::Show("You have unsaved changes in the Blackboard UI.`n`nDo you want to save before checking for updates?`n`nYes = Save & Check`nNo = Discard & Check`nCancel = Abort", "Unsaved Changes", [System.Windows.MessageBoxButton]::YesNoCancel, [System.Windows.MessageBoxImage]::Warning)
         if ($res -eq [System.Windows.MessageBoxResult]::Cancel) { return }
@@ -12989,7 +13031,7 @@ DS-PAD-UNCHANGED
         $invNames = @(Get-MainWindowInteractiveControlNames)
         $pol = Get-ClientIdentityControlPolicy
         $unclassified = @($invNames | Where-Object { -not $pol.ContainsKey($_) })
-        $mustBeLead = @('btnRepromptCursor','btnRepromptGemini','btnRepromptBoth','btnPromoteSeat1','btnPromoteSeat2','cbPhase','cbPresets')
+        $mustBeLead = @('btnRepromptCursor','btnRepromptGemini','btnRepromptBoth','btnPromoteSeat1','btnPromoteSeat2','cbPhase','cbPresets','btnUpdateController','btnRelaunch','btnSwitchBoard','btnSwitchBoardSource','cbRecentBoards')
         $leadClassOk = (@($mustBeLead | Where-Object { $pol[$_] -ne 'lead_only' }).Count -eq 0)
         $stateMismatches = [System.Collections.Generic.List[string]]::new()
         $testStates = @(
@@ -13023,10 +13065,38 @@ DS-PAD-UNCHANGED
                 }
             }
         }
-        if ($invNames.Count -ge 70 -and $unclassified.Count -eq 0 -and $leadClassOk -and $stateMismatches.Count -eq 0) {
+        # Verify unchanged sync does NOT toggle txtPrompt.IsEnabled (no focus drop on 2s timer).
+        $leadIdentityObj = [PSCustomObject]@{ State='lead'; Id='human-1'; Name='Steven (Lead)'; Color='#F9E2AF'; ActorKind='lead' }
+        Apply-ClientIdentityUiState -Identity $leadIdentityObj
+        $toggleCount = 0
+        $toggleHandler = [System.Windows.DependencyPropertyChangedEventHandler]{ param($s, $e) $script:Hum27ToggleCount++ }
+        $script:Hum27ToggleCount = 0
+        $txtPrompt.add_IsEnabledChanged($toggleHandler)
+        try {
+            Apply-ClientIdentityUiState -Identity $leadIdentityObj
+            Apply-ClientIdentityUiState -Identity $leadIdentityObj
+        } finally {
+            $txtPrompt.remove_IsEnabledChanged($toggleHandler)
+        }
+        $noFocusDropOk = ($script:Hum27ToggleCount -eq 0)
+        # Verify context-menu Promote items disable for non-Lead and Promote-SelectedBulletToAlignment refuses writes.
+        $humanIdentityObj = [PSCustomObject]@{ State='human'; Id='human-2'; Name='nick'; Color='#89B4FA'; ActorKind='human' }
+        Apply-ClientIdentityUiState -Identity $humanIdentityObj
+        $ctxDisabled = $true
+        foreach ($rtb in @($rtbCursorLast, $rtbGeminiLast)) {
+            if ($rtb -and $rtb.ContextMenu) {
+                foreach ($mi in $rtb.ContextMenu.Items) {
+                    if ($mi -and $mi.IsEnabled) { $ctxDisabled = $false }
+                }
+            }
+        }
+        $prevAlignText = $txtAlignment.Text
+        Promote-SelectedBulletToAlignment -rtbSource $rtbCursorLast -seatName "Cursor"
+        $promoteRefused = ($txtAlignment.Text -eq $prevAlignText)
+        if ($invNames.Count -ge 70 -and $unclassified.Count -eq 0 -and $leadClassOk -and $stateMismatches.Count -eq 0 -and $noFocusDropOk -and $ctxDisabled -and $promoteRefused) {
             Add-Pass "HUM27_CONTROL_INVENTORY_ALLOWLIST"
         } else {
-            Add-Fail "HUM27_CONTROL_INVENTORY_ALLOWLIST inv=$($invNames.Count) unclass=$($unclassified -join ',') leadClass=$leadClassOk mis=$($stateMismatches -join ';')"
+            Add-Fail "HUM27_CONTROL_INVENTORY_ALLOWLIST inv=$($invNames.Count) unclass=$($unclassified -join ',') leadClass=$leadClassOk mis=$($stateMismatches -join ';') toggles=$($script:Hum27ToggleCount) ctxDisabled=$ctxDisabled promoteRefused=$promoteRefused"
         }
 
         # HUM28: Join-request per-client supersede/dedupe, pending cap, bounded history, and transition-only Lead toast.
