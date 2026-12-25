@@ -5932,6 +5932,272 @@ function Get-ArchivedAgreedSentences {
     return $out
 }
 
+$script:PendingAutoPromote = $false
+$script:LastAutoPromoteError = ""
+$script:IncomingDiskChange = $false
+$script:LastDeepSeekComposerElement = $null
+$script:HeadlessDshFocusShim = $false
+$script:HeadlessDshFocusOk = $false
+$script:HeadlessDshValueShim = $false
+$script:HeadlessDshValue = ""
+$script:HeadlessPromoteFailLease = $false
+$script:HeadlessPasteSentinel = ""
+
+function Get-BoardParticipants {
+    param([string]$Raw)
+    $list = @()
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return @() }
+    $roleSection = Get-LastMarkdownBody $Raw '##\s+Agent Roles\s*&\s*Safety'
+    if (-not $roleSection) { return @() }
+    $agentIdx = 0
+    $humanIdx = 1
+    foreach ($line in ($roleSection -split '\r?\n')) {
+        if ($line -notmatch '^\|\s*\*\*([^*]+?)\*\*\s*\|\s*`([^`]+)`\s*\|\s*([^|]+?)\s*\|\s*\[( |x|X)\]\s*\|') { continue }
+        $name = $Matches[1].Trim()
+        $role = $Matches[2].Trim()
+        $status = $Matches[3].Trim()
+        $signed = ($Matches[4] -match '[xX]')
+        $idMatch = [regex]::Match($line, '<!--\s*id:([a-zA-Z0-9_-]+)\s*-->')
+        $isLead = ($role -eq 'lead' -or $name -match '\(Lead\)$')
+        $isExtraHuman = (-not $isLead) -and ($role -match '^(?:human|co-reviewer|co-lead|reviewer-human)$' -or $name -match '^Human\s*\d+')
+        if ($isLead) {
+            $kind = 'lead'
+            $id = if ($idMatch.Success) { $idMatch.Groups[1].Value } else { 'lead' }
+        } elseif ($isExtraHuman) {
+            $humanIdx++
+            $kind = 'human'
+            $id = if ($idMatch.Success) { $idMatch.Groups[1].Value } else { "human-$humanIdx" }
+        } else {
+            $agentIdx++
+            $kind = 'agent'
+            $id = if ($idMatch.Success) { $idMatch.Groups[1].Value } else { "agent-$agentIdx" }
+        }
+        $list += [PSCustomObject]@{
+            id        = $id
+            name      = $name
+            kind      = $kind
+            role      = $role
+            status    = $status
+            signedOff = $signed
+        }
+    }
+    return @($list)
+}
+
+function Test-HasExtraHumanParticipant {
+    param([string]$Raw)
+    $parts = @(Get-BoardParticipants -Raw $Raw)
+    return [bool]($parts | Where-Object { $_.kind -eq 'human' })
+}
+
+function Resolve-FlowControlTransition {
+    param(
+        [string]$DiskFlow,
+        [string]$RequestedFlow,
+        [string]$ActorKind = 'lead',
+        [switch]$ExplicitLeadResume
+    )
+    $diskNorm = if ($DiskFlow -match 'STOP') { 'STOP' } elseif ($DiskFlow -match 'PAUSE') { 'PAUSE' } else { 'GO' }
+    $reqNorm  = if ($RequestedFlow -match 'STOP') { 'STOP' } elseif ($RequestedFlow -match 'PAUSE') { 'PAUSE' } else { 'GO' }
+    $diskIsStopped = ($diskNorm -eq 'PAUSE' -or $diskNorm -eq 'STOP')
+    if ($diskIsStopped -and $reqNorm -eq 'GO') {
+        if ($ActorKind -ne 'lead' -or -not $ExplicitLeadResume) {
+            return [PSCustomObject]@{ Flow = $DiskFlow; Blocked = $true; Reason = 'sticky_stop' }
+        }
+    }
+    return [PSCustomObject]@{ Flow = $RequestedFlow; Blocked = $false; Reason = '' }
+}
+
+function Merge-BoardFieldsThreeWay {
+    param(
+        [hashtable]$Base,
+        [hashtable]$Disk,
+        [hashtable]$Local
+    )
+    $merged = @{}
+    $conflicts = New-Object System.Collections.Generic.List[string]
+    $keys = @($Base.Keys) + @($Disk.Keys) + @($Local.Keys) | Select-Object -Unique
+    foreach ($k in $keys) {
+        $b = if ($Base.ContainsKey($k))  { [string]$Base[$k] }  else { '' }
+        $d = if ($Disk.ContainsKey($k))  { [string]$Disk[$k] }  else { '' }
+        $l = if ($Local.ContainsKey($k)) { [string]$Local[$k] } else { '' }
+        if ($d -eq $l) {
+            $merged[$k] = $l
+        } elseif ($l -eq $b) {
+            $merged[$k] = $d
+        } elseif ($d -eq $b) {
+            $merged[$k] = $l
+        } else {
+            $merged[$k] = $d
+            [void]$conflicts.Add($k)
+        }
+    }
+    return [PSCustomObject]@{ Merged = $merged; Conflicts = @($conflicts) }
+}
+
+function Save-Human2ParticipantUpdate {
+    param(
+        [string]$BoardPath,
+        [string]$ParticipantId = 'human-2',
+        [string]$DisplayName = 'Human 2',
+        [string]$Role = 'co-reviewer',
+        [string]$Notes = '',
+        [bool]$SignedOff = $false,
+        [string]$RequestedFlow = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board'; FlowBlocked = $false }
+    }
+    if (-not (Lock-BoardLease -BoardPath $BoardPath -Seat $DisplayName)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy'; FlowBlocked = $false }
+    }
+    try {
+        $raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
+        $eol = if ($raw.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $flowBlocked = $false
+
+        if ($RequestedFlow) {
+            $diskFlow = '🟢 GO'
+            if ($raw -match '>\s*\*\*Flow Control\*\*:\s*`([^`]+)`') { $diskFlow = $Matches[1] }
+            $tx = Resolve-FlowControlTransition -DiskFlow $diskFlow -RequestedFlow $RequestedFlow -ActorKind 'human'
+            $flowBlocked = $tx.Blocked
+            if (-not $tx.Blocked -and $tx.Flow -ne $diskFlow) {
+                $raw = [regex]::Replace($raw, '(>\s*\*\*Flow Control\*\*:\s*`)[^`]+(`)', "`${1}$($tx.Flow)`${2}", 1)
+            }
+        }
+
+        $signMark = if ($SignedOff) { '[x]' } else { '[ ]' }
+        $q = [char]96
+        $rowEsc = [regex]::Escape($DisplayName)
+        $rowLine = "| **$DisplayName** | ${q}$Role${q} | Active | $signMark | <!-- id:$ParticipantId -->"
+        if ($raw -match "(?m)^\|\s*\*\*$rowEsc\*\*\s*\|[^\r\n]*$") {
+            $raw = [regex]::Replace($raw, "(?m)^\|\s*\*\*$rowEsc\*\*\s*\|[^\r\n]*$", $rowLine, 1)
+        } else {
+            $raw = [regex]::Replace($raw, '(?m)(^\|\s*\*\*[^*]+?\*\*\s*\|\s*`lead`[^\r\n]*)', "`$1$eol$rowLine", 1)
+        }
+
+        if ($Notes -ne '') {
+            $heading = "### $DisplayName"
+            $headEsc = [regex]::Escape($heading)
+            if ($raw -match "(?ms)^$headEsc\s*\r?\n(.*?)(?=\r?\n###\s|\z)") {
+                $raw = [regex]::Replace($raw, "(?ms)(^$headEsc\s*\r?\n)(.*?)(?=\r?\n###\s|\z)", {
+                    param($m)
+                    $m.Groups[1].Value + $Notes.TrimEnd() + $eol
+                }, 1)
+            } else {
+                $trimmed = $raw.TrimEnd("`r", "`n")
+                $raw = $trimmed + $eol + $eol + $heading + $eol + $Notes.TrimEnd() + $eol
+            }
+        }
+
+        Write-TextAtomic -Path $BoardPath -Content $raw
+        return [PSCustomObject]@{ Ok = $true; Reason = 'ok'; FlowBlocked = $flowBlocked }
+    } catch {
+        return [PSCustomObject]@{ Ok = $false; Reason = $_.Exception.Message; FlowBlocked = $false }
+    } finally {
+        Unlock-BoardLease -BoardPath $BoardPath
+    }
+}
+
+function Invoke-ScopedAlignmentAutoPromote {
+    param(
+        [string]$BoardPath = $script:BlackboardPath,
+        [string]$Seat1 = (Get-Seat1Client),
+        [string]$Seat2 = (Get-Seat2Client),
+        [string]$Phase = '',
+        [switch]$Force
+    )
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
+        return [PSCustomObject]@{ Promoted = 0; Pending = $false; Reason = 'no_board' }
+    }
+    if (-not $Phase) {
+        $Phase = if ($cbPhase -and $cbPhase.SelectedItem) { ([string]$cbPhase.SelectedItem.Content -split '\s+')[0].ToLowerInvariant() } else { '' }
+    }
+    if (-not $Force -and (-not $Phase -or $Phase -match '^(?:ready|closed)$')) {
+        return [PSCustomObject]@{ Promoted = 0; Pending = $false; Reason = 'phase_gated' }
+    }
+    if ($script:HeadlessPromoteFailLease -or -not (Lock-BoardLease -BoardPath $BoardPath -Seat 'auto-promote')) {
+        $script:PendingAutoPromote = $true
+        $script:LastAutoPromoteError = 'lease_busy'
+        if ($txtStatus) { $txtStatus.Text = "Auto-promote pending: board lease busy (will retry)." }
+        return [PSCustomObject]@{ Promoted = 0; Pending = $true; Reason = 'lease_busy' }
+    }
+    try {
+        $diskRaw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
+        $eol = if ($diskRaw.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $pad1 = Get-SeatScratchpadFromRaw -Raw $diskRaw -SeatName $Seat1 -OtherSeatName $Seat2 -Slot 1
+        $pad2 = Get-SeatScratchpadFromRaw -Raw $diskRaw -SeatName $Seat2 -OtherSeatName $Seat1 -Slot 2
+        $sharedLines = @(Get-SharedAgreedLines $pad1 $pad2)
+        $diskAlignBody = Get-AlignmentBodyFromRaw $diskRaw
+        $existingAlignRows = @(Get-AgreedSentences $diskAlignBody)
+        $archivedAlignRows = @(Get-ArchivedAgreedSentences -BoardPath $BoardPath)
+        $newAgreedItems = @()
+        foreach ($item in $sharedLines) {
+            if ($item -match '(?i)^\s*[*◦\-`"]*?\s*(?:Summary|Next)\b') { continue }
+            $alreadyInAlign = $false
+            foreach ($row in $existingAlignRows) {
+                if (Test-AgreedSentenceMatch $row $item) { $alreadyInAlign = $true; break }
+            }
+            if (-not $alreadyInAlign) {
+                foreach ($row in $archivedAlignRows) {
+                    if (Test-AgreedSentenceMatch $row $item) { $alreadyInAlign = $true; break }
+                }
+            }
+            if (-not $alreadyInAlign) {
+                foreach ($queued in $newAgreedItems) {
+                    if (Test-AgreedSentenceMatch $queued $item) { $alreadyInAlign = $true; break }
+                }
+            }
+            if (-not $alreadyInAlign) { $newAgreedItems += $item }
+        }
+        if ($newAgreedItems.Count -eq 0) {
+            $script:PendingAutoPromote = $false
+            $script:LastAutoPromoteError = ''
+            return [PSCustomObject]@{ Promoted = 0; Pending = $false; Reason = 'none_new' }
+        }
+        $appendLines = ($newAgreedItems | ForEach-Object { "- **Agreed**: $_" }) -join $eol
+        $joined = Join-TextWithSeparator -existing $diskAlignBody -addition $appendLines
+        $formatted = (Format-AlignmentIds (Remove-DanglingSeparators $joined)).Trim()
+        if ($formatted -eq $diskAlignBody.Trim()) {
+            $script:PendingAutoPromote = $false
+            $script:LastAutoPromoteError = ''
+            return [PSCustomObject]@{ Promoted = 0; Pending = $false; Reason = 'unchanged' }
+        }
+        $alignPat = '(?ms)(##\s+Alignment\s*&\s*Agreed Decisions\s*\r?\n\s*\r?\n)(.*?)(?=\r?\n---\s*\r?\n|\r?\n##\s|\z)'
+        if ($diskRaw -notmatch $alignPat) {
+            $script:PendingAutoPromote = $true
+            $script:LastAutoPromoteError = 'missing_alignment_section'
+            return [PSCustomObject]@{ Promoted = 0; Pending = $true; Reason = 'missing_alignment_section' }
+        }
+        $updatedRaw = [regex]::Replace($diskRaw, $alignPat, {
+            param($m)
+            $m.Groups[1].Value + $formatted + $eol
+        }, 1)
+        Write-TextAtomic -Path $BoardPath -Content $updatedRaw
+        $script:PendingAutoPromote = $false
+        $script:LastAutoPromoteError = ''
+        $script:LastReadBlackboardText = $updatedRaw
+        $script:LastLoadedAlignment = $formatted
+        $script:AlignmentBaselineSet = $true
+        if ($txtAlignment) {
+            $prevSup = $script:SuppressFormDirty
+            $script:SuppressFormDirty = $true
+            try { $txtAlignment.Text = $formatted } finally { $script:SuppressFormDirty = $prevSup }
+        }
+        if ($txtStatus) {
+            $txtStatus.Text = "Auto-promoted $($newAgreedItems.Count) agreed decision(s) to Alignment (scoped disk write)."
+        }
+        return [PSCustomObject]@{ Promoted = $newAgreedItems.Count; Pending = $false; Reason = 'ok' }
+    } catch {
+        $script:PendingAutoPromote = $true
+        $script:LastAutoPromoteError = $_.Exception.Message
+        if ($txtStatus) { $txtStatus.Text = "Auto-promote pending (will retry): $($_.Exception.Message)" }
+        return [PSCustomObject]@{ Promoted = 0; Pending = $true; Reason = $_.Exception.Message }
+    } finally {
+        Unlock-BoardLease -BoardPath $BoardPath
+    }
+}
+
 function Format-AlignmentIds {
     param([string]$text)
     if ([string]::IsNullOrWhiteSpace($text)) { return $text }
@@ -6685,6 +6951,71 @@ $script:HeadlessClickCalls = 0
 $script:HeadlessUiaFocusShim = $false
 $script:HeadlessUiaFocusOk = $true
 
+function Focus-DeepSeekComposer {
+    param([IntPtr]$hwnd)
+    $script:LastDeepSeekComposerElement = $null
+    if ($script:HeadlessDshFocusShim) { return [bool]$script:HeadlessDshFocusOk }
+    if ($hwnd -eq [IntPtr]::Zero) { return $false }
+    try {
+        Add-Type -AssemblyName UIAutomationClient -ErrorAction SilentlyContinue
+        Add-Type -AssemblyName UIAutomationTypes -ErrorAction SilentlyContinue
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+        if ($null -eq $root) { return $false }
+        $condType = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Edit
+        )
+        $edits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condType)
+        if ($null -eq $edits -or $edits.Count -eq 0) { return $false }
+        $best = $null
+        $bestScore = -1
+        foreach ($el in $edits) {
+            $name = [string]$el.Current.Name
+            # Negative guard (HUM24/HUM29): never select the sidebar session search box.
+            if ($name -match '(?i)\bsearch\b') { continue }
+            $rect = $el.Current.BoundingRectangle
+            if ($rect.Width -lt 180) { continue }
+            $score = [int]$rect.Width
+            if ($name -match '(?i)(message|task|command|prompt)') { $score += 1000 }
+            if ($score -gt $bestScore) {
+                $bestScore = $score
+                $best = $el
+            }
+        }
+        if ($null -eq $best) { return $false }
+        $best.SetFocus()
+        Start-Sleep -Milliseconds 60
+        $focused = [bool]$best.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::HasKeyboardFocusProperty)
+        if ($focused) { $script:LastDeepSeekComposerElement = $best }
+        return $focused
+    } catch {
+        return $false
+    }
+}
+
+function Test-DeepSeekComposerContains {
+    param([string]$Sentinel = "")
+    if ($script:HeadlessDshValueShim) {
+        $val = [string]$script:HeadlessDshValue
+        if ([string]::IsNullOrWhiteSpace($val)) { return $false }
+        if ($Sentinel) { return $val.Contains($Sentinel) }
+        return $true
+    }
+    if ($null -eq $script:LastDeepSeekComposerElement) { return $false }
+    try {
+        $vp = $null
+        if ($script:LastDeepSeekComposerElement.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+            $val = [string]$vp.Current.Value
+            if ([string]::IsNullOrWhiteSpace($val)) { return $false }
+            if ($Sentinel) { return $val.Contains($Sentinel) }
+            return $true
+        }
+        return $false
+    } catch {
+        return $false
+    }
+}
+
 function Focus-AntigravityComposer {
     param([IntPtr]$hwnd)
     if ($script:HeadlessUiaFocusShim) { return [bool]$script:HeadlessUiaFocusOk }
@@ -6906,16 +7237,21 @@ function Send-AgentChatPaste {
                 if (-not (Safe-SendKeys $nc.Keys)) { return $false }
                 if (-not $script:HeadlessSendKeysShim) { Start-Sleep -Milliseconds 700 }
             }
-            # DeepSeek Harness composer is not in the UI Automation tree. Verify click target via WindowFromPoint before pasting.
-            $geom = Get-ClientComposerGeometry -ClientName "DeepSeek" -DefaultYFromBottom 110 -DefaultWidthPercent 50
-            $clicked = if ($script:HeadlessClickShim) { $script:HeadlessClickCalls++; $script:HeadlessClickOk } else { [WinHelper]::ClickLowerComposer([WinHelper]::LastHwnd, $geom.YFromBottom, $geom.WidthPercent) }
-            if (-not $clicked) {
-                $script:LastPasteStatus = "click not verified: $([WinHelper]::LastError)"
+            # DeepSeek Harness DOES expose its composer Edit in UI Automation (excluding sidebar "Search session names").
+            # Focus it via UIA, verify HasKeyboardFocus, paste, verify prompt value before ENTER, and fail closed otherwise.
+            $dshFocused = Focus-DeepSeekComposer -hwnd ([WinHelper]::LastHwnd)
+            if (-not $dshFocused) {
+                $script:LastPasteStatus = "composer not focused (unverified)"
                 return $false
             }
-            if (-not $script:HeadlessSendKeysShim) { Start-Sleep -Milliseconds 200 }
+            if (-not $script:HeadlessSendKeysShim) { Start-Sleep -Milliseconds 150 }
             if (-not (Safe-SendKeys "^v")) { return $false }
             if (-not $script:HeadlessSendKeysShim) { Start-Sleep -Milliseconds 150 }
+            $pasteSentinel = if ($script:HeadlessPasteSentinel) { $script:HeadlessPasteSentinel } else { "" }
+            if (-not (Test-DeepSeekComposerContains -Sentinel $pasteSentinel)) {
+                $script:LastPasteStatus = "paste not verified in composer"
+                return $false
+            }
             if (-not (Safe-SendKeys "{ENTER}")) { return $false }
             $script:LastPasteStatus = if ($newChat) { "ok (new session)" } else { "ok" }
             return $true
@@ -7695,8 +8031,16 @@ $timer.add_Tick({
         try {
             $text = [System.IO.File]::ReadAllText($script:BlackboardPath, [System.Text.Encoding]::UTF8)
             if ($text -ne $script:LastReadBlackboardText) {
+                if ($script:FormDirty) {
+                    $script:IncomingDiskChange = $true
+                    if ($txtStatus) { $txtStatus.Text = "⚠️ Newer changes on disk while form is dirty — press F5/Refresh to reload." }
+                } else {
+                    $script:IncomingDiskChange = $false
+                }
                 $script:LastReadBlackboardText = $text
                 Load-BlackboardIntoUI -fromTimer
+            } elseif ($script:PendingAutoPromote) {
+                [void](Invoke-ScopedAlignmentAutoPromote -BoardPath $script:BlackboardPath)
             }
             Update-BlackboardViewer
         } catch {}
@@ -7886,51 +8230,12 @@ function Load-BlackboardIntoUI {
                 }
             }
 
-            # Auto-promote a - **Agreed**: sentence when the other scratchpad has - **Agree**, or when both sentences match (including paraphrased / item-keyed decisions).
+            # Auto-promote via lease-protected scoped disk-Alignment write (HUM28):
+            # works even while unrelated form fields are dirty, refreshes only Alignment/baseline on success,
+            # and keeps $script:PendingAutoPromote set on failure so the timer retries.
             $currentPhase = if ($cbPhase -and $cbPhase.SelectedItem) { ([string]$cbPhase.SelectedItem.Content -split '\s+')[0].ToLowerInvariant() } else { "" }
             if ($currentPhase -and ($currentPhase -notmatch '^(?:ready|closed)$')) {
-                $sharedLines = @(Get-SharedAgreedLines $newCursorPad $newGeminiPad)
-                $existingAlignRows = @(Get-AgreedSentences $txtAlignment.Text)
-                # HUM20: a decision promoted in an earlier round (recorded in a history archive)
-                # counts as already present, so retiring its live row does not let it be re-added.
-                $archivedAlignRows = @(Get-ArchivedAgreedSentences)
-                $newAgreedItems = @()
-                foreach ($item in $sharedLines) {
-                    if ($item -match '(?i)^\s*[*◦\-`"]*?\s*(?:Summary|Next)\b') { continue }
-                    $alreadyInAlign = $false
-                    foreach ($row in $existingAlignRows) {
-                        if (Test-AgreedSentenceMatch $row $item) { $alreadyInAlign = $true; break }
-                    }
-                    if (-not $alreadyInAlign) {
-                        foreach ($row in $archivedAlignRows) {
-                            if (Test-AgreedSentenceMatch $row $item) { $alreadyInAlign = $true; break }
-                        }
-                    }
-                    if (-not $alreadyInAlign) {
-                        foreach ($queued in $newAgreedItems) {
-                            if (Test-AgreedSentenceMatch $queued $item) { $alreadyInAlign = $true; break }
-                        }
-                    }
-                    if (-not $alreadyInAlign) {
-                        $newAgreedItems += $item
-                    }
-                }
-                
-                if ($newAgreedItems.Count -gt 0) {
-                    if ($script:FormDirty) {
-                        $script:PendingAutoPromote = $true
-                        $txtStatus.Text = "Queued $($newAgreedItems.Count) agreed decision(s) for Alignment (unsaved form edits)."
-                    } else {
-                        $script:PendingAutoPromote = $false
-                        $appendLines = ($newAgreedItems | ForEach-Object { "- **Agreed**: $_" }) -join [Environment]::NewLine
-                        $joined = Join-TextWithSeparator -existing $txtAlignment.Text -addition $appendLines
-                        if ($joined -ne $txtAlignment.Text) {
-                            $txtAlignment.Text = $joined
-                            Save-BlackboardContent
-                            $txtStatus.Text = "Auto-promoted $($newAgreedItems.Count) agreed decision(s) to Alignment."
-                        }
-                    }
-                }
+                [void](Invoke-ScopedAlignmentAutoPromote -BoardPath $script:BlackboardPath -Seat1 $s1 -Seat2 $s2 -Phase $currentPhase)
             }
             
             if ($script:DiskScriptIsNewer -and (-not $script:FormDirty)) {
@@ -10044,6 +10349,249 @@ try {
     if (Test-Path -LiteralPath $fbTmpRoot) {
         Remove-Item -LiteralPath $fbTmpRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
+}
+
+# HUM29: DeepSeek Harness composer focus & insertion verification
+$origSendShim = $script:HeadlessSendKeysShim
+$origClickShim = $script:HeadlessClickShim
+$origDshFocusShim = $script:HeadlessDshFocusShim
+$origDshValShim = $script:HeadlessDshValueShim
+$origDshVal = $script:HeadlessDshValue
+$origSentinel = $script:HeadlessPasteSentinel
+try {
+    $script:HeadlessSendKeysShim = $true
+    $script:HeadlessClickShim = $true
+    $script:HeadlessDshFocusShim = $true
+    $script:HeadlessDshValueShim = $true
+
+    # HUM29_DSH_FOCUS: focus failure => zero keystrokes, non-ok status
+    $script:SendKeysLog = New-Object System.Collections.Generic.List[string]
+    $script:HeadlessClickCalls = 0
+    $script:HeadlessDshFocusOk = $false
+    $script:HeadlessDshValue = ""
+    $okFocus = Send-AgentChatPaste -ClientName "DeepSeek" -newChat $false
+    if (-not $okFocus -and $script:SendKeysLog.Count -eq 0 -and $script:LastPasteStatus -notmatch '^ok' -and $script:HeadlessClickCalls -eq 0) {
+        Add-Pass "HUM29_DSH_FOCUS"
+    } else {
+        Add-Fail "HUM29_DSH_FOCUS ok=$okFocus keys=$($script:SendKeysLog.Count) clicks=$($script:HeadlessClickCalls) status=$($script:LastPasteStatus)"
+    }
+
+    # HUM29_DSH_PASTE_VERIFIED: focused, but empty composer value after ^v => NO ENTER, non-ok status
+    $script:SendKeysLog = New-Object System.Collections.Generic.List[string]
+    $script:HeadlessDshFocusOk = $true
+    $script:HeadlessDshValue = ""
+    $script:HeadlessPasteSentinel = "HUM29-SENTINEL"
+    $okEmpty = Send-AgentChatPaste -ClientName "DeepSeek" -newChat $false
+    $sentEnterEmpty = $script:SendKeysLog -contains "{ENTER}"
+    if (-not $okEmpty -and -not $sentEnterEmpty -and $script:LastPasteStatus -match 'paste not verified') {
+        Add-Pass "HUM29_DSH_PASTE_VERIFIED"
+    } else {
+        Add-Fail "HUM29_DSH_PASTE_VERIFIED ok=$okEmpty enter=$sentEnterEmpty status=$($script:LastPasteStatus)"
+    }
+
+    # HUM29_DSH_FIRST_PROMPT: focused (independent of y-110 geometry) + value contains sentinel => sends ^v then {ENTER}, status ok
+    $script:SendKeysLog = New-Object System.Collections.Generic.List[string]
+    $script:HeadlessClickCalls = 0
+    $script:HeadlessClickOk = $false
+    $script:HeadlessDshFocusOk = $true
+    $script:HeadlessDshValue = "kickoff HUM29-SENTINEL text"
+    $script:HeadlessPasteSentinel = "HUM29-SENTINEL"
+    $okFirst = Send-AgentChatPaste -ClientName "DeepSeek" -newChat $false
+    if ($okFirst -and $script:HeadlessClickCalls -eq 0 -and ($script:SendKeysLog -join ',') -eq '^v,{ENTER}' -and $script:LastPasteStatus -eq 'ok') {
+        Add-Pass "HUM29_DSH_FIRST_PROMPT"
+    } else {
+        Add-Fail "HUM29_DSH_FIRST_PROMPT ok=$okFirst clicks=$($script:HeadlessClickCalls) keys=$($script:SendKeysLog -join ',') status=$($script:LastPasteStatus)"
+    }
+} finally {
+    $script:HeadlessSendKeysShim = $origSendShim
+    $script:HeadlessClickShim = $origClickShim
+    $script:HeadlessDshFocusShim = $origDshFocusShim
+    $script:HeadlessDshValueShim = $origDshValShim
+    $script:HeadlessDshValue = $origDshVal
+    $script:HeadlessPasteSentinel = $origSentinel
+}
+
+# HUM28: Scoped disk-Alignment auto-promote while dirty + pending retry
+$h28Dir = Join-Path $env:TEMP ("acc-hum28-test-" + [guid]::NewGuid().ToString("N"))
+$origH28Prompt = $txtPrompt.Text
+$origH28Human  = $txtHumanNotes.Text
+$origH28Align  = $txtAlignment.Text
+$origH28Dirty  = $script:FormDirty
+$origH28Pend   = $script:PendingAutoPromote
+$origH28Fail   = $script:HeadlessPromoteFailLease
+try {
+    New-Item -ItemType Directory -Force -Path $h28Dir | Out-Null
+    $h28Board = Join-Path $h28Dir "blackboard.md"
+    $h28Raw = @'
+# Dual-Session Agent Blackboard
+
+> **Flow Control**: `🟢 GO`
+> **Project Phase**: `discuss`
+> **Active Turn**: Human (Lead)
+> **GitHub Issue**: none
+> **Last Updated**: 2026-12-24 23:00:00
+
+---
+
+## Agent Roles & Safety
+
+| Participant | Active Role | Status | Sign-off (Complete) |
+|-------------|-------------|--------|---------------------|
+| **Human (Lead)** | `lead` | Active | [ ] |
+| **Antigravity** | `advise` | Active | [ ] |
+| **DeepSeek** | `advise` | Active | [ ] |
+
+---
+
+## Current Objective & Prompt
+
+DISK-OBJECTIVE-UNTOUCHED
+
+---
+
+## Alignment & Agreed Decisions
+
+- **Agreed**: [AG-1] Existing disk decision stays intact.
+
+---
+
+## Bugs
+
+_None_
+
+---
+
+## Working Notes & Scratchpads
+
+### Human (Lead)
+DISK-HUMAN-UNTOUCHED
+
+### Antigravity Scratchpad
+- **Agreed**: HUM28 scoped promotion works while the form is dirty and leaves unrelated boxes untouched.
+
+### DeepSeek Scratchpad
+- **Agree**
+'@
+    [System.IO.File]::WriteAllText($h28Board, $h28Raw, (New-Object System.Text.UTF8Encoding($false)))
+
+    # Simulate dirty form with empty Alignment box (the live HUM28 trap)
+    $txtPrompt.Text = "UNSAVED-OBJECTIVE"
+    $txtHumanNotes.Text = "UNSAVED-HUMAN-NOTES"
+    $txtAlignment.Text = ""
+    $script:FormDirty = $true
+
+    # HUM28_PENDING_RETRY: lease failure keeps pending; next call succeeds
+    $script:HeadlessPromoteFailLease = $true
+    $rFail = Invoke-ScopedAlignmentAutoPromote -BoardPath $h28Board -Seat1 "Antigravity" -Seat2 "DeepSeek" -Phase "discuss"
+    $pendSet = ($rFail.Pending -eq $true -and $script:PendingAutoPromote -eq $true)
+    $script:HeadlessPromoteFailLease = $false
+    $rOk = Invoke-ScopedAlignmentAutoPromote -BoardPath $h28Board -Seat1 "Antigravity" -Seat2 "DeepSeek" -Phase "discuss"
+    $h28After = [System.IO.File]::ReadAllText($h28Board, [System.Text.Encoding]::UTF8)
+
+    if ($pendSet -and $rOk.Promoted -ge 1 -and -not $script:PendingAutoPromote) {
+        Add-Pass "HUM28_PENDING_RETRY"
+    } else {
+        Add-Fail "HUM28_PENDING_RETRY pendSet=$pendSet promoted=$($rOk.Promoted) pend=$($script:PendingAutoPromote) reason=$($rOk.Reason)"
+    }
+
+    # HUM28_PROMOTE_WHILE_DIRTY: disk Alignment gained the row; disk Objective/Human & dirty UI boxes untouched
+    $diskOk = ($h28After -match 'HUM28 scoped promotion works while the form is dirty') -and ($h28After -match 'DISK-OBJECTIVE-UNTOUCHED') -and ($h28After -match 'DISK-HUMAN-UNTOUCHED') -and ($h28After -match '\[AG-1\] Existing disk decision stays intact')
+    $uiOk   = ($txtPrompt.Text -eq "UNSAVED-OBJECTIVE") -and ($txtHumanNotes.Text -eq "UNSAVED-HUMAN-NOTES") -and ($script:FormDirty -eq $true) -and ($txtAlignment.Text -match 'HUM28 scoped promotion')
+    if ($diskOk -and $uiOk) {
+        Add-Pass "HUM28_PROMOTE_WHILE_DIRTY"
+    } else {
+        Add-Fail "HUM28_PROMOTE_WHILE_DIRTY diskOk=$diskOk uiOk=$uiOk"
+    }
+} finally {
+    $txtPrompt.Text = $origH28Prompt
+    $txtHumanNotes.Text = $origH28Human
+    $txtAlignment.Text = $origH28Align
+    $script:FormDirty = $origH28Dirty
+    $script:PendingAutoPromote = $origH28Pend
+    $script:HeadlessPromoteFailLease = $origH28Fail
+    if (Test-Path -LiteralPath $h28Dir) { Remove-Item -LiteralPath $h28Dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+# HUM27: Generic participant model, sticky PAUSE/STOP, 3-way merge, scoped Human 2 save
+$h27Dir = Join-Path $env:TEMP ("acc-hum27-test-" + [guid]::NewGuid().ToString("N"))
+try {
+    New-Item -ItemType Directory -Force -Path $h27Dir | Out-Null
+    $h27Board = Join-Path $h27Dir "blackboard.md"
+    $h27Solo = @'
+# Dual-Session Agent Blackboard
+
+> **Flow Control**: `🟢 GO`
+> **Project Phase**: `discuss`
+
+## Agent Roles & Safety
+
+| Participant | Active Role | Status | Sign-off (Complete) |
+|-------------|-------------|--------|---------------------|
+| **Human (Lead)** | `lead` | Active | [ ] |
+| **Antigravity** | `advise` | Active | [ ] |
+| **DeepSeek** | `advise` | Active | [ ] |
+
+## Current Objective & Prompt
+
+SOLO-OBJECTIVE
+
+## Working Notes & Scratchpads
+
+### Human (Lead)
+LEAD-NOTE
+
+### Antigravity Scratchpad
+AG-PAD-UNCHANGED
+
+### DeepSeek Scratchpad
+DS-PAD-UNCHANGED
+'@
+    # HUM27_SOLO_BACKCOMPAT
+    if (-not (Test-HasExtraHumanParticipant -Raw $h27Solo) -and @(Get-BoardParticipants -Raw $h27Solo).Count -eq 3) {
+        Add-Pass "HUM27_SOLO_BACKCOMPAT"
+    } else {
+        Add-Fail "HUM27_SOLO_BACKCOMPAT"
+    }
+
+    # HUM27_SCOPED_HUMAN2_SAVE + HUM27_GENERIC_PARTICIPANTS + HUM27_STOP_STICKY
+    [System.IO.File]::WriteAllText($h27Board, $h27Solo, (New-Object System.Text.UTF8Encoding($false)))
+    $resH2 = Save-Human2ParticipantUpdate -BoardPath $h27Board -ParticipantId 'human-2' -DisplayName 'Human 2' -Role 'co-reviewer' -Notes 'H2 review note' -SignedOff $true -RequestedFlow '🔴 ALL STOP'
+    $h27After = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
+    $parts = @(Get-BoardParticipants -Raw $h27After)
+    $h2Part = $parts | Where-Object { $_.id -eq 'human-2' } | Select-Object -First 1
+
+    if ($resH2.Ok -and ($h27After -match 'SOLO-OBJECTIVE') -and ($h27After -match 'LEAD-NOTE') -and ($h27After -match 'AG-PAD-UNCHANGED') -and ($h27After -match 'DS-PAD-UNCHANGED') -and ($h27After -match 'H2 review note')) {
+        Add-Pass "HUM27_SCOPED_HUMAN2_SAVE"
+    } else {
+        Add-Fail "HUM27_SCOPED_HUMAN2_SAVE ok=$($resH2.Ok) reason=$($resH2.Reason)"
+    }
+
+    if ((Test-HasExtraHumanParticipant -Raw $h27After) -and $parts.Count -eq 4 -and $h2Part -and $h2Part.kind -eq 'human' -and $h2Part.signedOff -eq $true) {
+        Add-Pass "HUM27_GENERIC_PARTICIPANTS"
+    } else {
+        Add-Fail "HUM27_GENERIC_PARTICIPANTS count=$($parts.Count)"
+    }
+
+    $resNonLeadResume = Resolve-FlowControlTransition -DiskFlow '🔴 ALL STOP' -RequestedFlow '🟢 GO' -ActorKind 'human'
+    $resStaleLeadGo   = Resolve-FlowControlTransition -DiskFlow '🔴 ALL STOP' -RequestedFlow '🟢 GO' -ActorKind 'lead'
+    $resLeadResume    = Resolve-FlowControlTransition -DiskFlow '🔴 ALL STOP' -RequestedFlow '🟢 GO' -ActorKind 'lead' -ExplicitLeadResume
+    $resNonLeadStop   = Save-Human2ParticipantUpdate -BoardPath $h27Board -ParticipantId 'human-2' -DisplayName 'Human 2' -RequestedFlow '🟢 GO'
+    if ($resNonLeadResume.Blocked -and $resStaleLeadGo.Blocked -and (-not $resLeadResume.Blocked) -and $resNonLeadStop.FlowBlocked -and ($h27After -match 'ALL STOP')) {
+        Add-Pass "HUM27_STOP_STICKY"
+    } else {
+        Add-Fail "HUM27_STOP_STICKY"
+    }
+
+    # HUM27_CONCURRENT_MERGE
+    $mOk = Merge-BoardFieldsThreeWay -Base @{ a='1'; b='2' } -Disk @{ a='1-disk'; b='2' } -Local @{ a='1'; b='2-local' }
+    $mCf = Merge-BoardFieldsThreeWay -Base @{ a='1' } -Disk @{ a='1-disk' } -Local @{ a='1-local' }
+    if ($mOk.Conflicts.Count -eq 0 -and $mOk.Merged['a'] -eq '1-disk' -and $mOk.Merged['b'] -eq '2-local' -and ($mCf.Conflicts -contains 'a')) {
+        Add-Pass "HUM27_CONCURRENT_MERGE"
+    } else {
+        Add-Fail "HUM27_CONCURRENT_MERGE"
+    }
+} finally {
+    if (Test-Path -LiteralPath $h27Dir) { Remove-Item -LiteralPath $h27Dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 if ($fails.Count -eq 0) { Add-Pass "ALL"; return 0 }
