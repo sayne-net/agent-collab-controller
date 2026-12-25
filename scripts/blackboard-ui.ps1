@@ -6221,6 +6221,18 @@ function Sync-Human2UiFromRaw {
             $script:ExplicitLeadResumeForStop = ""
             $script:ExplicitLeadResumeSnapshot = ""
         }
+        if ($df -ne $script:LastObservedDiskFlow -and $rbStop -and $rbPause -and $rbGo) {
+            $prevSupDf = $script:SuppressFormDirty
+            $script:SuppressFormDirty = $true
+            try {
+                if ($df -match 'STOP') { $rbStop.IsChecked = $true }
+                elseif ($df -match 'PAUSE') { $rbPause.IsChecked = $true }
+                else { $rbGo.IsChecked = $true }
+                $script:LastObservedDiskFlow = $df
+            } finally {
+                $script:SuppressFormDirty = $prevSupDf
+            }
+        }
     }
     if (-not $chkSignHuman2) { return }
     $h2 = @(Get-BoardParticipants -Raw $Raw | Where-Object { $_.kind -eq 'human' }) | Select-Object -First 1
@@ -7638,7 +7650,6 @@ function Clear-FormInMemory {
 
 $btnApply.add_Click({
     Save-BlackboardContent
-    $txtStatus.Text = "Blackboard applied successfully."
 })
 
 $btnCloseProject.add_Click({
