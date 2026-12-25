@@ -3885,8 +3885,13 @@ function Get-LatestPadTurnSection {
 
 function Get-SharedAgreedLines {
     param([string]$pad1, [string]$pad2)
-    $left = @(Get-AgreedSentences $pad1 -LatestPerTopic)
-    $right = @(Get-AgreedSentences $pad2 -LatestPerTopic)
+    # Only the latest turn of each pad is eligible. Older turns remain as history,
+    # but must not be re-promoted after a later correction (even if both pads once
+    # contained the same superseded wording).
+    $latestPad1 = Get-LatestPadTurnSection $pad1
+    $latestPad2 = Get-LatestPadTurnSection $pad2
+    $left = @(Get-AgreedSentences $latestPad1 -LatestPerTopic)
+    $right = @(Get-AgreedSentences $latestPad2 -LatestPerTopic)
     $shared = New-Object System.Collections.Generic.List[string]
     $add = {
         param($text, [bool]$exactOnly = $false)
@@ -3901,14 +3906,8 @@ function Get-SharedAgreedLines {
         [void]$shared.Add($txt)
     }
     # A bare **Agree** token only ratifies the OTHER pad's latest turn block, never historical Turn 1 drafts.
-    if (Test-HasAgreeToken $pad2) {
-        $leftLatest = @(Get-AgreedSentences (Get-LatestPadTurnSection $pad1) -LatestPerTopic)
-        foreach ($s in $leftLatest) { & $add $s $true }
-    }
-    if (Test-HasAgreeToken $pad1) {
-        $rightLatest = @(Get-AgreedSentences (Get-LatestPadTurnSection $pad2) -LatestPerTopic)
-        foreach ($s in $rightLatest) { & $add $s $true }
-    }
+    if (Test-HasAgreeToken $latestPad2) { foreach ($s in $left) { & $add $s $true } }
+    if (Test-HasAgreeToken $latestPad1) { foreach ($s in $right) { & $add $s $true } }
     foreach ($s in $left) {
         foreach ($t in $right) {
             if (Test-AgreedSentenceMatch $s $t) {
@@ -4907,11 +4906,15 @@ $cbPhase.add_SelectionChanged({
 })
 $script:ObservedDiskStopFlow = ""
 $script:ExplicitLeadResumeForStop = ""
+$script:ObservedDiskStopSnapshot = ""
+$script:ExplicitLeadResumeSnapshot = ""
 $armExplicitLeadResume = {
-    if (-not $script:SuppressFormDirty -and $script:ObservedDiskStopFlow) {
+    if (-not $script:SuppressFormDirty -and $script:ObservedDiskStopFlow -and $script:ObservedDiskStopSnapshot) {
         $script:ExplicitLeadResumeForStop = $script:ObservedDiskStopFlow
+        $script:ExplicitLeadResumeSnapshot = $script:ObservedDiskStopSnapshot
     } else {
         $script:ExplicitLeadResumeForStop = ""
+        $script:ExplicitLeadResumeSnapshot = ""
     }
 }
 $rbGo.add_Checked({
@@ -4924,10 +4927,12 @@ $rbGo.add_Click({
 })
 $rbPause.add_Checked({
     $script:ExplicitLeadResumeForStop = ""
+    $script:ExplicitLeadResumeSnapshot = ""
     Update-UiActiveTurn; Mark-FormDirty
 })
 $rbStop.add_Checked({
     $script:ExplicitLeadResumeForStop = ""
+    $script:ExplicitLeadResumeSnapshot = ""
     Update-UiActiveTurn; Mark-FormDirty
 })
 $chkSignHuman.add_Checked({
@@ -6201,10 +6206,19 @@ function Sync-Human2UiFromRaw {
     if ($Raw -match '>\s*\*\*Flow Control\*\*:\s*`([^`]+)`') {
         $df = $Matches[1]
         if ($df -match 'STOP|PAUSE') {
+            # A confirmation is for one exact observation. Any newer board content
+            # (even another STOP with the same label) invalidates an earlier click.
+            if ($script:ObservedDiskStopSnapshot -ne $Raw) {
+                $script:ExplicitLeadResumeForStop = ""
+                $script:ExplicitLeadResumeSnapshot = ""
+            }
             $script:ObservedDiskStopFlow = $df
+            $script:ObservedDiskStopSnapshot = $Raw
         } else {
             $script:ObservedDiskStopFlow = ""
+            $script:ObservedDiskStopSnapshot = ""
             $script:ExplicitLeadResumeForStop = ""
+            $script:ExplicitLeadResumeSnapshot = ""
         }
     }
     if (-not $chkSignHuman2) { return }
@@ -7076,14 +7090,22 @@ function Save-BlackboardContent {
             if ($diskNow -match '>\s*\*\*Flow Control\*\*:\s*`([^`]+)`') {
                 $diskFlow = $Matches[1]
                 # One-shot post-stop confirmation: only resume if caller passed -ExplicitLeadResume OR
-                # Lead clicked GO AFTER observing this exact disk stop (never a stale pre-stop GO click).
-                $leadExplicit = ([bool]$ExplicitLeadResume) -or ([bool]$script:ExplicitLeadResumeForStop -and $script:ExplicitLeadResumeForStop -eq $diskFlow)
+                # Lead clicked GO AFTER observing this exact board/stop (never a stale pre-stop GO click,
+                # and never a click that predates a newer stop written while the click was pending).
+                $leadExplicit = ([bool]$ExplicitLeadResume) -or (
+                    [bool]$script:ExplicitLeadResumeForStop -and
+                    $script:ExplicitLeadResumeForStop -eq $diskFlow -and
+                    [bool]$script:ExplicitLeadResumeSnapshot -and
+                    $script:ExplicitLeadResumeSnapshot -eq $diskNow
+                )
                 $flowTx = Resolve-FlowControlTransition -DiskFlow $diskFlow -RequestedFlow $flow -ActorKind 'lead' -ExplicitLeadResume:$leadExplicit
                 if ($flowTx.Blocked) {
                     $flow = $flowTx.Flow
                     $flowStickyBlocked = $true
                     $script:ObservedDiskStopFlow = $diskFlow
+                    $script:ObservedDiskStopSnapshot = $diskNow
                     $script:ExplicitLeadResumeForStop = ""
+                    $script:ExplicitLeadResumeSnapshot = ""
                 }
             }
             $ehFresh = & $refreshExtraHumans $diskNow
@@ -7126,8 +7148,18 @@ function Save-BlackboardContent {
         Unlock-BoardLease $customPath
     }
     $script:ExplicitLeadResumeForStop = ""
+    $script:ExplicitLeadResumeSnapshot = ""
     if (-not $flowStickyBlocked) {
-        $script:ObservedDiskStopFlow = if ($flow -match 'STOP|PAUSE') { $flow } else { "" }
+        if ($flow -match 'STOP|PAUSE') {
+            $script:ObservedDiskStopFlow = $flow
+            $script:ObservedDiskStopSnapshot = $content
+        } else {
+            $script:ObservedDiskStopFlow = ""
+            $script:ObservedDiskStopSnapshot = ""
+        }
+    } else {
+        # Save updated the timestamp; the observed revision must be the file we just wrote.
+        $script:ObservedDiskStopSnapshot = $content
     }
     $script:FormDirty = $false
     $script:LastReadBlackboardText = $content
@@ -10900,6 +10932,8 @@ DS-PAD-UNCHANGED
     $origRbGo = [bool]$rbGo.IsChecked
     $origObsStop = [string]$script:ObservedDiskStopFlow
     $origExplFor = [string]$script:ExplicitLeadResumeForStop
+    $origObsSnap = [string]$script:ObservedDiskStopSnapshot
+    $origExplSnap = [string]$script:ExplicitLeadResumeSnapshot
     $origH2SaveObj = $txtPrompt.Text
     $origH2SaveLastObj = $script:LastLoadedObjective
     $origH2SaveObjBase = $script:ObjectiveBaselineSet
@@ -10931,14 +10965,27 @@ DS-PAD-UNCHANGED
         $script:SuppressFormDirty = $false
         # Simulate Lead clicking GO BEFORE H2 writes ALL STOP: must NOT arm post-stop resume.
         $script:ObservedDiskStopFlow = ""
+        $script:ObservedDiskStopSnapshot = ""
+        $script:ExplicitLeadResumeForStop = ""
+        $script:ExplicitLeadResumeSnapshot = ""
         & $armExplicitLeadResume
         Save-BlackboardContent -customPath $h27Board
         $afterStaleSave = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
         $keptStop = ($afterStaleSave -match 'ALL STOP')
         $leaseReleased = -not (Test-Path -LiteralPath (Join-Path $h27Dir "lease.json"))
 
-        # Now simulate Lead observing the disk STOP and clicking GO to deliberately resume.
-        $obsArmed = ($script:ObservedDiskStopFlow -match 'ALL STOP')
+        # A click on GO against STOP-A arms for that exact revision. If H2 writes a newer
+        # STOP-B before the Lead saves, STOP-A consent must not clear STOP-B.
+        $obsArmed = ($script:ObservedDiskStopFlow -match 'ALL STOP') -and ($script:ObservedDiskStopSnapshot -eq $afterStaleSave)
+        & $armExplicitLeadResume
+        $consentArmed = [bool]$script:ExplicitLeadResumeSnapshot -and ($script:ExplicitLeadResumeSnapshot -eq $afterStaleSave)
+        $newerStop = $afterStaleSave.TrimEnd("`r", "`n") + "`r`n`r`n<!-- newer stop after lead confirmation -->`r`n"
+        [System.IO.File]::WriteAllText($h27Board, $newerStop, (New-Object System.Text.UTF8Encoding($false)))
+        Save-BlackboardContent -customPath $h27Board
+        $afterNewerStop = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
+        $keptNewerStop = ($afterNewerStop -match 'ALL STOP')
+
+        # Now, after observing the newer disk STOP, clicking GO must deliberately resume.
         & $armExplicitLeadResume
         Save-BlackboardContent -customPath $h27Board
         $afterResume = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
@@ -10949,14 +10996,14 @@ DS-PAD-UNCHANGED
         $h2Rows = @(Get-BoardParticipants -Raw $afterRename | Where-Object { $_.id -eq 'human-2' })
         $renameOk = ($h2Rows.Count -eq 1) -and ($h2Rows[0].name -eq 'Co-Rev Alice') -and ($afterRename -match '### Co-Rev Alice') -and ($afterRename -notmatch '### Human 2\r?\n')
 
-        if ($keptStop -and $leaseReleased -and $obsArmed -and $resumedGo -and $renameOk) {
+        if ($keptStop -and $leaseReleased -and $obsArmed -and $consentArmed -and $keptNewerStop -and $resumedGo -and $renameOk) {
             Add-Pass "HUM27_SAVE_STICKY_AND_RENAME"
         } else {
             $flLine = if ($afterResume -match '>\s*\*\*Flow Control\*\*:\s*`([^`]+)`') { $Matches[1] } else { 'none' }
             $rowNames = ($h2Rows | ForEach-Object { $_.name }) -join ','
             $hasAlice = [bool]($afterRename -match '### Co-Rev Alice')
             $hasOldH2 = [bool]($afterRename -match '### Human 2\r?\n')
-            Add-Fail "HUM27_SAVE_STICKY_AND_RENAME keptStop=$keptStop lease=$leaseReleased obs=$obsArmed go=$resumedGo(flow=$flLine) rename=$renameOk rows=$($h2Rows.Count)[$rowNames] alice=$hasAlice oldH2=$hasOldH2"
+            Add-Fail "HUM27_SAVE_STICKY_AND_RENAME keptStop=$keptStop lease=$leaseReleased obs=$obsArmed cons=$consentArmed newerStop=$keptNewerStop go=$resumedGo(flow=$flLine) rename=$renameOk rows=$($h2Rows.Count)[$rowNames] alice=$hasAlice oldH2=$hasOldH2"
         }
     } finally {
         $script:BlackboardPath = $origH2SavePath
@@ -10977,6 +11024,8 @@ DS-PAD-UNCHANGED
         $script:SuppressFormDirty = $false
         $script:ObservedDiskStopFlow = $origObsStop
         $script:ExplicitLeadResumeForStop = $origExplFor
+        $script:ObservedDiskStopSnapshot = $origObsSnap
+        $script:ExplicitLeadResumeSnapshot = $origExplSnap
     }
 
     # HUM28_LATEST_DECISION_WINS: explicit-key draft->final replaces; withdrawn/superseded excluded; two distinct HUM28 decisions both preserved
@@ -11018,6 +11067,24 @@ DS-PAD-UNCHANGED
         Add-Pass "HUM28_NO_STALE_DRAFT_PROMOTE"
     } else {
         Add-Fail "HUM28_NO_STALE_DRAFT_PROMOTE count=$($sharedReal.Count) vals=$($sharedReal -join ' | ')"
+    }
+
+    # Both pads carrying the same old Turn 1 wording must not re-promote it when
+    # their latest Turn 3 blocks agree on the corrected decision.
+    $pRealPeer = @"
+- **Discuss (Antigravity — advise, Turn 1, HUM28)**
+- **Agreed**: HUM28 is caused primarily by seat/pad drift and the write-only PendingAutoPromote queue.
+- **Agreed**: Fix HUM28 by draining PendingAutoPromote after dirty clears and caching archive scans.
+- **Discuss (Antigravity — advise, Turn 3, HUM28 — Reconcile)**
+- **Agreed**: Scoped lease-protected disk-Alignment promotion while unrelated form fields are dirty.
+"@
+    $sharedHistoryPair = @(Get-SharedAgreedLines $pRealTurns $pRealPeer)
+    $historyPairFinal = ($sharedHistoryPair | Where-Object { $_ -match 'Scoped lease-protected' }).Count -eq 1
+    $historyPairStale = ($sharedHistoryPair | Where-Object { $_ -match 'seat/pad drift|Fix HUM28 by draining' }).Count -gt 0
+    if ($historyPairFinal -and -not $historyPairStale) {
+        Add-Pass "HUM28_HISTORY_MATCH_NOT_PROMOTED"
+    } else {
+        Add-Fail "HUM28_HISTORY_MATCH_NOT_PROMOTED count=$($sharedHistoryPair.Count) vals=$($sharedHistoryPair -join ' | ')"
     }
 } finally {
     if (Test-Path -LiteralPath $h27Dir) { Remove-Item -LiteralPath $h27Dir -Recurse -Force -ErrorAction SilentlyContinue }
