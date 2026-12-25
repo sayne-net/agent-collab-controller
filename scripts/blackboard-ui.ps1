@@ -7532,6 +7532,12 @@ function Sync-JoinRequestsUi {
     }
 }
 
+function Poll-JoinRequestsUi {
+    param([string]$BoardPath = $script:BlackboardPath)
+    if ([string]::IsNullOrWhiteSpace($BoardPath)) { return }
+    try { Sync-JoinRequestsUi -BoardPath $BoardPath } catch {}
+}
+
 function Show-JoinRequestsWindow {
     param([string]$BoardPath = $script:BlackboardPath)
     $pending = @(Get-PendingJoinRequests -BoardPath $BoardPath)
@@ -9773,6 +9779,8 @@ $timer.add_Tick({
             Update-BlackboardViewer
         } catch {}
     }
+    # The join-request sidecar changes without touching blackboard.md; poll it on every timer tick so the Lead sees arrivals.
+    Poll-JoinRequestsUi
 })
 $timer.Start()
 
@@ -13195,9 +13203,9 @@ DS-PAD-UNCHANGED
         Apply-ClientIdentityUiState -Identity ([PSCustomObject]@{ State='lead'; Id='human-1'; Name='Steven (Lead)'; Color='#F9E2AF'; ActorKind='lead' })
         $script:LastSeenPendingJoinRequestIds = @{}
         $script:JoinToastFireCount = 0
-        Sync-JoinRequestsUi -BoardPath $j28Board
+        Poll-JoinRequestsUi -BoardPath $j28Board
         $toast1 = $script:JoinToastFireCount
-        Sync-JoinRequestsUi -BoardPath $j28Board
+        Poll-JoinRequestsUi -BoardPath $j28Board
         $toast2 = $script:JoinToastFireCount
         $j28Ok = $rA1.Ok -and $rA2.Ok -and ($rA2.SupersededCount -eq 1) -and
                  ($a1Row -and $a1Row.status -eq 'superseded') -and ($pendAfterA.Count -eq 1) -and
