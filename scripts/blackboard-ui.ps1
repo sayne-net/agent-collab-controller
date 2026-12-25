@@ -4904,6 +4904,7 @@ $cbPhase.add_SelectionChanged({
     }
     Mark-FormDirty
 })
+$script:LastObservedDiskFlow = ""
 $script:ObservedDiskStopFlow = ""
 $script:ExplicitLeadResumeForStop = ""
 $script:ObservedDiskStopSnapshot = ""
@@ -7147,6 +7148,7 @@ function Save-BlackboardContent {
     } finally {
         Unlock-BoardLease $customPath
     }
+    $script:LastObservedDiskFlow = $flow
     $script:ExplicitLeadResumeForStop = ""
     $script:ExplicitLeadResumeSnapshot = ""
     if (-not $flowStickyBlocked) {
@@ -7160,6 +7162,15 @@ function Save-BlackboardContent {
     } else {
         # Save updated the timestamp; the observed revision must be the file we just wrote.
         $script:ObservedDiskStopSnapshot = $content
+        $prevSupFlow = $script:SuppressFormDirty
+        $script:SuppressFormDirty = $true
+        try {
+            if ($flow -match 'STOP') { $rbStop.IsChecked = $true }
+            elseif ($flow -match 'PAUSE') { $rbPause.IsChecked = $true }
+            else { $rbGo.IsChecked = $true }
+        } finally {
+            $script:SuppressFormDirty = $prevSupFlow
+        }
     }
     $script:FormDirty = $false
     $script:LastReadBlackboardText = $content
@@ -8350,14 +8361,20 @@ function Load-BlackboardIntoUI {
         try {
             $raw = [System.IO.File]::ReadAllText($script:BlackboardPath, [System.Text.Encoding]::UTF8)
             
+            $diskFlowHeader = ""
+            if ($raw -match '>\s*\*\*Flow Control\*\*:\s*`([^`]+)`') {
+                $diskFlowHeader = $matches[1]
+            }
+            $flowChangedOnDisk = ($diskFlowHeader -and $diskFlowHeader -ne $script:LastObservedDiskFlow)
+            if ($diskFlowHeader -and ((-not $fromTimer -or -not $script:FormDirty) -or $flowChangedOnDisk)) {
+                if ($diskFlowHeader -match "STOP") { $rbStop.IsChecked = $true }
+                elseif ($diskFlowHeader -match "PAUSE") { $rbPause.IsChecked = $true }
+                else { $rbGo.IsChecked = $true }
+                $script:LastObservedDiskFlow = $diskFlowHeader
+            }
+            Sync-Human2UiFromRaw -Raw $raw
+
             if (-not $fromTimer -or -not $script:FormDirty) {
-                if ($raw -match '>\s*\*\*Flow Control\*\*:\s*`([^`]+)`') {
-                    $f = $matches[1]
-                    if ($f -match "STOP") { $rbStop.IsChecked = $true }
-                    elseif ($f -match "PAUSE") { $rbPause.IsChecked = $true }
-                    else { $rbGo.IsChecked = $true }
-                }
-                
                 if ($raw -match '>\s*\*\*Project Phase\*\*:\s*`([^`]+)`') {
                     $p = $matches[1].Trim()
                     Set-Phase $p
@@ -10985,7 +11002,9 @@ DS-PAD-UNCHANGED
         $afterNewerStop = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
         $keptNewerStop = ($afterNewerStop -match 'ALL STOP')
 
-        # Now, after observing the newer disk STOP, clicking GO must deliberately resume.
+        # Now, after observing the newer disk STOP (the blocked save truthfully kept rbStop checked),
+        # clicking GO must deliberately resume.
+        $rbGo.IsChecked = $true
         & $armExplicitLeadResume
         Save-BlackboardContent -customPath $h27Board
         $afterResume = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
@@ -11067,6 +11086,56 @@ DS-PAD-UNCHANGED
         Add-Pass "HUM28_NO_STALE_DRAFT_PROMOTE"
     } else {
         Add-Fail "HUM28_NO_STALE_DRAFT_PROMOTE count=$($sharedReal.Count) vals=$($sharedReal -join ' | ')"
+    }
+
+    # HUM27_FLOW_SYNC_WHILE_DIRTY: Flow Control changes on disk must sync even when FormDirty is true,
+    # while preserving a pending local click when disk flow has NOT changed.
+    $origFlowPath = $script:BlackboardPath
+    $origFlowDirty = [bool]$script:FormDirty
+    $origFlowLast = [string]$script:LastObservedDiskFlow
+    $origFlowObs = [string]$script:ObservedDiskStopFlow
+    $origFlowSnap = [string]$script:ObservedDiskStopSnapshot
+    $origFlowGo = [bool]$rbGo.IsChecked
+    try {
+        $script:BlackboardPath = $h27Board
+        $script:FormDirty = $false
+        $script:LastObservedDiskFlow = ''
+        $fGoRaw = ($h27Solo -replace '>\s*\*\*Flow Control\*\*:\s*`[^`]+`', '> **Flow Control**: `🟢 GO`')
+        $fStopRaw = ($h27Solo -replace '>\s*\*\*Flow Control\*\*:\s*`[^`]+`', '> **Flow Control**: `🔴 ALL STOP`')
+        [System.IO.File]::WriteAllText($h27Board, $fGoRaw, (New-Object System.Text.UTF8Encoding($false)))
+        Load-BlackboardIntoUI -fromTimer
+        $initGoOk = ([bool]$rbGo.IsChecked -eq $true)
+
+        # Form becomes dirty (e.g. user clicked a radio or edited text); disk now changes to ALL STOP.
+        $script:FormDirty = $true
+        [System.IO.File]::WriteAllText($h27Board, $fStopRaw, (New-Object System.Text.UTF8Encoding($false)))
+        Load-BlackboardIntoUI -fromTimer
+        $dirtyStopSynced = ([bool]$rbStop.IsChecked -eq $true) -and ($script:ObservedDiskStopFlow -match 'ALL STOP')
+
+        # User clicks GO locally (disk still ALL STOP); timer tick must NOT snap back to STOP.
+        $rbGo.IsChecked = $true
+        Load-BlackboardIntoUI -fromTimer
+        $pendingLocalKept = ([bool]$rbGo.IsChecked -eq $true)
+
+        # Disk later changes back to GO; timer tick syncs it cleanly.
+        [System.IO.File]::WriteAllText($h27Board, $fGoRaw, (New-Object System.Text.UTF8Encoding($false)))
+        Load-BlackboardIntoUI -fromTimer
+        $dirtyGoSynced = ([bool]$rbGo.IsChecked -eq $true) -and ($script:ObservedDiskStopFlow -eq '')
+
+        if ($initGoOk -and $dirtyStopSynced -and $pendingLocalKept -and $dirtyGoSynced) {
+            Add-Pass "HUM27_FLOW_SYNC_WHILE_DIRTY"
+        } else {
+            Add-Fail "HUM27_FLOW_SYNC_WHILE_DIRTY init=$initGoOk stop=$dirtyStopSynced pending=$pendingLocalKept go=$dirtyGoSynced"
+        }
+    } finally {
+        $script:BlackboardPath = $origFlowPath
+        $script:FormDirty = $origFlowDirty
+        $script:LastObservedDiskFlow = $origFlowLast
+        $script:ObservedDiskStopFlow = $origFlowObs
+        $script:ObservedDiskStopSnapshot = $origFlowSnap
+        $script:SuppressFormDirty = $true
+        $rbGo.IsChecked = $origFlowGo
+        $script:SuppressFormDirty = $false
     }
 
     # Both pads carrying the same old Turn 1 wording must not re-promote it when
