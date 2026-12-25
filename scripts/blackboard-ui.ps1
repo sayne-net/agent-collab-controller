@@ -1260,7 +1260,8 @@ if (-not ([System.Management.Automation.PSTypeName]"WinHelper").Type) {
                         </ComboBox>
                     </StackPanel>
                     <WrapPanel Orientation="Horizontal" Margin="0,2,0,0">
-                        <CheckBox Name="chkSignHuman" Content="Human" Margin="0,0,6,2" ToolTip="Human stays required for Close Project"/>
+                        <CheckBox Name="chkSignHuman" Content="Human" Margin="0,0,3,2" ToolTip="Human stays required for Close Project"/>
+                        <Button Name="btnHuman1" Content="👑" Background="#313244" Foreground="#F9E2AF" Padding="4,0" FontSize="10" Margin="0,0,6,2" ToolTip="Rename Human (Lead)"/>
                         <CheckBox Name="chkSignHuman2" Content="H2" Visibility="Collapsed" Margin="0,0,3,2" ToolTip="Human 2 Co-Reviewer sign-off"/>
                         <Button Name="btnHuman2" Content="👥 H2" Visibility="Collapsed" Background="#313244" Foreground="#CBA6F7" Padding="4,0" FontSize="10" Margin="0,0,6,2" ToolTip="Human 2 Co-Reviewer: join, edit notes, rename, sign off, remove, or pause/stop"/>
                         <CheckBox Name="chkSignHuman3" Content="H3" Visibility="Collapsed" Margin="0,0,3,2" ToolTip="Human 3 Co-Reviewer sign-off"/>
@@ -1709,6 +1710,7 @@ $cbCursorRole          = $window.FindName("cbCursorRole")
 $cbGeminiRole          = $window.FindName("cbGeminiRole")
 $cbHumanCount          = $window.FindName("cbHumanCount")
 $chkSignHuman          = $window.FindName("chkSignHuman")
+$btnHuman1             = $window.FindName("btnHuman1")
 $chkSignHuman2         = $window.FindName("chkSignHuman2")
 $btnHuman2             = $window.FindName("btnHuman2")
 $chkSignHuman3         = $window.FindName("chkSignHuman3")
@@ -6410,6 +6412,16 @@ function Sync-Human2UiFromRaw {
             }
         }
     }
+    $leadPart = @(Get-BoardParticipants -Raw $Raw | Where-Object { $_.kind -eq 'lead' }) | Select-Object -First 1
+    if ($chkSignHuman -and $leadPart) {
+        $prevSupLead = $script:SuppressFormDirty
+        $script:SuppressFormDirty = $true
+        try {
+            $chkSignHuman.Content = ($leadPart.name -replace '\s*\(Lead\)$', '')
+        } finally {
+            $script:SuppressFormDirty = $prevSupLead
+        }
+    }
     $extraHumans = @(Get-BoardParticipants -Raw $Raw | Where-Object { $_.kind -eq 'human' })
     $maxSlot = Get-SelectedHumanCount
     foreach ($eh in $extraHumans) {
@@ -6537,6 +6549,87 @@ if ($cbHumanCount) {
         if (-not $script:SuppressFormDirty) { Save-ClientConfiguration }
     })
 }
+function Rename-HumanLeadParticipant {
+    param(
+        [string]$BoardPath,
+        [string]$DisplayName
+    )
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board' }
+    }
+    $cleanName = $DisplayName.Trim()
+    if (-not $cleanName) { return [PSCustomObject]@{ Ok = $false; Reason = 'empty_name' } }
+    if ($cleanName -notmatch '\(Lead\)$') { $cleanName = "$cleanName (Lead)" }
+    if (-not (Lock-BoardLease -BoardPath $BoardPath -Seat 'rename-lead')) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy' }
+    }
+    try {
+        $raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
+        $oldName = ""
+        $leadRowPat = '(?m)^\|\s*\*\*([^*]+?)\*\*\s*\|\s*`lead`([^\r\n]*)(?=\r?$)'
+        if ($raw -match $leadRowPat) {
+            $oldName = $Matches[1].Trim()
+            $raw = ([regex]$leadRowPat).Replace($raw, "| **$cleanName** | ``lead``$($Matches[2])", 1)
+        }
+        if ($oldName -and $oldName -ne $cleanName) {
+            $oldHeadEsc = [regex]::Escape("### $oldName")
+            if ($raw -match "(?m)^$oldHeadEsc[ \t]*(?=\r?$)") {
+                $raw = ([regex]"(?m)^$oldHeadEsc([ \t]*)(?=\r?$)").Replace($raw, "### $cleanName`$1", 1)
+            }
+        }
+        Write-TextAtomic -Path $BoardPath -Content $raw
+        return [PSCustomObject]@{ Ok = $true; Reason = 'ok'; Name = $cleanName }
+    } catch {
+        return [PSCustomObject]@{ Ok = $false; Reason = $_.Exception.Message }
+    } finally {
+        Unlock-BoardLease -BoardPath $BoardPath
+    }
+}
+
+function Show-HumanLeadWindow {
+    if ([string]::IsNullOrWhiteSpace($script:BlackboardPath) -or -not (Test-Path -LiteralPath $script:BlackboardPath)) {
+        if ($txtStatus) { $txtStatus.Text = "Human (Lead): open a blackboard file first." }
+        return
+    }
+    $raw = [System.IO.File]::ReadAllText($script:BlackboardPath, [System.Text.Encoding]::UTF8)
+    $lead = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.kind -eq 'lead' }) | Select-Object -First 1
+    $defName = if ($lead) { $lead.name } else { "Human (Lead)" }
+    $dlg = New-Object System.Windows.Window
+    $dlg.Title = "Rename Human (Lead)"
+    $dlg.Width = 360
+    $dlg.Height = 160
+    $dlg.WindowStartupLocation = [System.Windows.WindowStartupLocation]::CenterOwner
+    $dlg.Owner = $window
+    $dlg.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1E1E2E")
+    $dlg.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#CDD6F4")
+    $sp = New-Object System.Windows.Controls.StackPanel
+    $sp.Margin = New-Object System.Windows.Thickness(12)
+    $lbl = New-Object System.Windows.Controls.TextBlock; $lbl.Text = "Lead Display Name ((Lead) suffix kept automatically):"; $lbl.Margin = "0,0,0,6"; [void]$sp.Children.Add($lbl)
+    $tb = New-Object System.Windows.Controls.TextBox; $tb.Text = $defName; $tb.Margin = "0,0,0,12"; [void]$sp.Children.Add($tb)
+    $btnRow = New-Object System.Windows.Controls.StackPanel; $btnRow.Orientation = "Horizontal"; $btnRow.HorizontalAlignment = "Right"
+    $btnSave = New-Object System.Windows.Controls.Button; $btnSave.Content = "Save Name"; $btnSave.Padding = "12,4"; $btnSave.Margin = "0,0,6,0"
+    $btnCancel = New-Object System.Windows.Controls.Button; $btnCancel.Content = "Cancel"; $btnCancel.Padding = "12,4"
+    $btnCancel.add_Click({ $dlg.Close() })
+    $btnSave.add_Click({
+        $res = Rename-HumanLeadParticipant -BoardPath $script:BlackboardPath -DisplayName $tb.Text
+        if ($res.Ok) {
+            $newRaw = [System.IO.File]::ReadAllText($script:BlackboardPath, [System.Text.Encoding]::UTF8)
+            $script:LastReadBlackboardText = $newRaw
+            Sync-Human2UiFromRaw -Raw $newRaw
+            if ($txtStatus) { $txtStatus.Text = "Renamed Human (Lead) to $($res.Name)." }
+            $dlg.Close()
+        } else {
+            [System.Windows.MessageBox]::Show("Could not rename Lead: $($res.Reason)", "Human (Lead)") | Out-Null
+        }
+    })
+    [void]$btnRow.Children.Add($btnSave)
+    [void]$btnRow.Children.Add($btnCancel)
+    [void]$sp.Children.Add($btnRow)
+    $dlg.Content = $sp
+    [void]$dlg.ShowDialog()
+}
+
+if ($btnHuman1) { $btnHuman1.add_Click({ Show-HumanLeadWindow }) }
 if ($btnHuman2) { $btnHuman2.add_Click({ Show-Human2Window -Slot 2 }) }
 if ($btnHuman3) { $btnHuman3.add_Click({ Show-Human2Window -Slot 3 }) }
 if ($btnHuman4) { $btnHuman4.add_Click({ Show-Human2Window -Slot 4 }) }
