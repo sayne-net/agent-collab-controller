@@ -627,7 +627,10 @@ function Unregister-Project {
 }
 
 function Get-UserBlackboardConfig {
-    $empty = [PSCustomObject]@{ lastOpenedRepo = "" }
+    $empty = [PSCustomObject]@{
+        lastOpenedRepo = ""
+        myHumanIds     = [PSCustomObject]@{}
+    }
     if (-not (Test-Path $script:UserConfigPath)) { return $empty }
     try {
         $json = Get-Content $script:UserConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -635,10 +638,64 @@ function Get-UserBlackboardConfig {
         if (-not $json.PSObject.Properties['lastOpenedRepo']) {
             $json | Add-Member -NotePropertyName "lastOpenedRepo" -NotePropertyValue "" -Force
         }
+        if (-not $json.PSObject.Properties['myHumanIds'] -or -not $json.myHumanIds) {
+            $json | Add-Member -NotePropertyName "myHumanIds" -NotePropertyValue ([PSCustomObject]@{}) -Force
+        }
         return $json
     } catch {
         return $empty
     }
+}
+
+function Save-UserBlackboardConfig {
+    param($Config)
+    if ($script:SuppressConfigSave) { return }
+    try {
+        if (-not (Test-Path $script:UserConfigDir)) {
+            New-Item -ItemType Directory -Force -Path $script:UserConfigDir | Out-Null
+        }
+        $jsonStr = $Config | ConvertTo-Json -Depth 6
+        Write-TextAtomic -Path $script:UserConfigPath -Content $jsonStr
+    } catch {
+        Write-Warning "Save-UserBlackboardConfig failed: $_"
+    }
+}
+
+function Get-LocalIdentityBoardKey {
+    param([string]$BoardPath)
+    if ([string]::IsNullOrWhiteSpace($BoardPath)) { return "" }
+    $norm = Get-CanonicalProjectPath -Path $BoardPath
+    if (-not $norm) { $norm = $BoardPath }
+    return $norm.Trim().ToLowerInvariant()
+}
+
+function Get-LocalHumanIdentity {
+    param([string]$BoardPath = $script:BlackboardPath)
+    $key = Get-LocalIdentityBoardKey -BoardPath $BoardPath
+    if (-not $key) { return "" }
+    $cfg = Get-UserBlackboardConfig
+    if (-not $cfg -or -not $cfg.myHumanIds) { return "" }
+    $prop = $cfg.myHumanIds.PSObject.Properties[$key]
+    if ($prop -and $prop.Value) { return [string]$prop.Value }
+    return ""
+}
+
+function Save-LocalHumanIdentity {
+    param(
+        [string]$BoardPath = $script:BlackboardPath,
+        [string]$ParticipantId
+    )
+    $key = Get-LocalIdentityBoardKey -BoardPath $BoardPath
+    if (-not $key) { return $false }
+    $cleanId = ($ParticipantId -replace '[^a-zA-Z0-9_-]', '')
+    if (-not $cleanId) { return $false }
+    $cfg = Get-UserBlackboardConfig
+    if (-not $cfg.PSObject.Properties['myHumanIds'] -or -not $cfg.myHumanIds) {
+        $cfg | Add-Member -NotePropertyName "myHumanIds" -NotePropertyValue ([PSCustomObject]@{}) -Force
+    }
+    $cfg.myHumanIds | Add-Member -NotePropertyName $key -NotePropertyValue $cleanId -Force
+    Save-UserBlackboardConfig -Config $cfg
+    return $true
 }
 
 function Save-LastOpenedRepo {
@@ -650,9 +707,7 @@ function Save-LastOpenedRepo {
         }
         $cfg = Get-UserBlackboardConfig
         $cfg.lastOpenedRepo = $repoPath
-        $exportObj = [PSCustomObject]@{ lastOpenedRepo = $repoPath }
-        $jsonStr = $exportObj | ConvertTo-Json -Depth 4
-        [System.IO.File]::WriteAllText($script:UserConfigPath, $jsonStr, [System.Text.Encoding]::UTF8)
+        Save-UserBlackboardConfig -Config $cfg
     } catch {
         Write-Warning "Save-LastOpenedRepo failed: $_"
     }
@@ -1141,6 +1196,7 @@ if (-not ([System.Management.Automation.PSTypeName]"WinHelper").Type) {
                 <Button Name="btnStats" Content="📊 Stats" Background="#313244" Foreground="#F9E2AF" Margin="0,0,8,0" Padding="8,3" ToolTip="Open the per-seat stats window"/>
                 <Button Name="btnUpdateController" Content="🔄 Update App" Background="#313244" Foreground="#89B4FA" Margin="0,0,4,0" Padding="8,3" FontWeight="SemiBold"/>
                 <Button Name="btnRelaunch" Content="⏭️ Relaunch" Background="#313244" Foreground="#BAC2DE" Margin="0,0,8,0" Padding="8,3"/>
+                <Button Name="btnClientIdentity" Content="👤 Set Identity" Background="#313244" Foreground="#F9E2AF" BorderBrush="#F9E2AF" BorderThickness="1" Margin="0,0,8,0" Padding="8,3" FontWeight="SemiBold" ToolTip="Local per-client human identity stored in $HOME\.blackboard\config.json (convenience guard, not authentication)"/>
                 <Border Name="badgeTurn" Background="#45475A" CornerRadius="12" Padding="10,3">
                     <TextBlock Name="txtActiveTurn" Text="Human (Lead)" FontWeight="Bold" FontSize="11" Foreground="#A6E3A1"/>
                 </Border>
@@ -1737,6 +1793,7 @@ $txtAlignment          = $window.FindName("txtAlignment")
 $txtHumanNotes         = $window.FindName("txtHumanNotes")
 $badgeHumanNotesName   = $window.FindName("badgeHumanNotesName")
 $lblHumanNotesBadge    = $window.FindName("lblHumanNotesBadge")
+$btnClientIdentity     = $window.FindName("btnClientIdentity")
 $txtNewNoteItem        = $window.FindName("txtNewNoteItem")
 $btnSubmitNoteItem     = $window.FindName("btnSubmitNoteItem")
 $chkEnableTooltips     = $window.FindName("chkEnableTooltips")
@@ -4991,9 +5048,16 @@ function Save-FlowControlImmediate {
     param(
         [string]$BoardPath = $script:BlackboardPath,
         [string]$RequestedFlow = "",
-        [string]$ActorKind = 'lead',
+        [string]$ActorKind = '',
         [switch]$ExplicitLeadResume
     )
+    if ([string]::IsNullOrWhiteSpace($ActorKind)) {
+        if ($script:ActiveClientIdentity -and $script:ActiveClientIdentity.ActorKind) {
+            $ActorKind = [string]$script:ActiveClientIdentity.ActorKind
+        } else {
+            $ActorKind = 'lead'
+        }
+    }
     if ([string]::IsNullOrWhiteSpace($RequestedFlow)) { $RequestedFlow = Get-FlowControlString }
     if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) { return $false }
     if (-not (Lock-BoardLease -BoardPath $BoardPath -Seat 'flow-control')) {
@@ -6604,6 +6668,17 @@ function Sync-Human2UiFromRaw {
     } finally {
         $script:SuppressFormDirty = $prevSup
     }
+    if (-not $script:HeadlessTest -and $script:BlackboardPath) {
+        $curIdent = Resolve-ActiveClientIdentity -BoardPath $script:BlackboardPath -Raw $Raw
+        Apply-ClientIdentityUiState -Identity $curIdent
+        $bKey = Get-LocalIdentityBoardKey -BoardPath $script:BlackboardPath
+        if (($curIdent.State -eq 'unset' -or $curIdent.State -eq 'stale') -and $bKey -and -not $script:ClientIdentityPromptedBoards.ContainsKey($bKey)) {
+            $script:ClientIdentityPromptedBoards[$bKey] = $true
+            $window.Dispatcher.BeginInvoke([Action]{
+                Show-ClientIdentityChooser -BoardPath $script:BlackboardPath
+            }) | Out-Null
+        }
+    }
 }
 
 function Show-Human2Window {
@@ -6850,6 +6925,166 @@ function Show-HumanLeadWindow {
     [void]$sp.Children.Add($btnRow)
     $dlg.Content = $sp
     [void]$dlg.ShowDialog()
+}
+
+$script:ActiveClientIdentity = $null
+$script:ClientIdentityPromptedBoards = @{}
+
+function Resolve-ActiveClientIdentity {
+    param(
+        [string]$BoardPath = $script:BlackboardPath,
+        [string]$Raw = ""
+    )
+    if ([string]::IsNullOrWhiteSpace($Raw) -and $BoardPath -and (Test-Path -LiteralPath $BoardPath)) {
+        try { $Raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8) } catch { $Raw = "" }
+    }
+    $savedId = Get-LocalHumanIdentity -BoardPath $BoardPath
+    if ([string]::IsNullOrWhiteSpace($savedId)) {
+        return [PSCustomObject]@{ State = 'unset'; Id = ''; Name = ''; Color = '#F9E2AF'; ActorKind = 'none' }
+    }
+    $humans = @(Get-BoardParticipants -Raw $Raw | Where-Object { $_.kind -eq 'lead' -or $_.kind -eq 'human' })
+    $match = @($humans | Where-Object { $_.id -eq $savedId }) | Select-Object -First 1
+    if (-not $match) {
+        return [PSCustomObject]@{ State = 'stale'; Id = $savedId; Name = ''; Color = '#F38BA8'; ActorKind = 'none' }
+    }
+    $actor = if ($match.kind -eq 'lead') { 'lead' } else { 'human' }
+    $clr = Resolve-HumanColor -Color $match.color -Kind $match.kind
+    return [PSCustomObject]@{ State = $actor; Id = $match.id; Name = $match.name; Color = $clr; ActorKind = $actor }
+}
+
+function Apply-ClientIdentityUiState {
+    param($Identity)
+    if (-not $Identity) { $Identity = [PSCustomObject]@{ State = 'unset'; Id = ''; Name = ''; Color = '#F9E2AF'; ActorKind = 'none' } }
+    $script:ActiveClientIdentity = $Identity
+    $conv = [System.Windows.Media.BrushConverter]::new()
+    if ($btnClientIdentity) {
+        switch ($Identity.State) {
+            'lead' {
+                $short = ($Identity.Name -replace '\s*\(Lead\)$', '')
+                $b = $conv.ConvertFromString($Identity.Color)
+                $btnClientIdentity.Content = "👑 $short (Lead)"
+                $btnClientIdentity.Foreground = $b
+                $btnClientIdentity.BorderBrush = $b
+            }
+            'human' {
+                $b = $conv.ConvertFromString($Identity.Color)
+                $slotLabel = if ($Identity.Id -match '^human-(\d+)$') { "H$($Matches[1])" } else { $Identity.Id }
+                $btnClientIdentity.Content = "👥 $($Identity.Name) ($slotLabel)"
+                $btnClientIdentity.Foreground = $b
+                $btnClientIdentity.BorderBrush = $b
+            }
+            'stale' {
+                $b = $conv.ConvertFromString('#F38BA8')
+                $btnClientIdentity.Content = "⚠ Identity Stale"
+                $btnClientIdentity.Foreground = $b
+                $btnClientIdentity.BorderBrush = $b
+            }
+            default {
+                $b = $conv.ConvertFromString('#F9E2AF')
+                $btnClientIdentity.Content = "👤 Set Identity"
+                $btnClientIdentity.Foreground = $b
+                $btnClientIdentity.BorderBrush = $b
+            }
+        }
+        $btnClientIdentity.IsEnabled = $true
+    }
+    $allowLead = ($Identity.State -eq 'lead')
+    $leadControls = @(
+        $txtPrompt, $txtNewObjectiveItem, $btnSubmitObjectiveItem,
+        $txtAlignment, $btnPromoteCode, $btnDemoteCode,
+        $txtHumanNotes, $txtNewNoteItem, $btnSubmitNoteItem, $btnPromoteNotes,
+        $btnHuman1, $btnCloseProject, $cbHumanCount,
+        $rbGo, $cbCursorRole, $cbGeminiRole, $chkGateSeat1, $chkGateSeat2, $cbAutoStepMode
+    )
+    foreach ($ctl in $leadControls) {
+        if ($ctl) { $ctl.IsEnabled = $allowLead }
+    }
+    # H2-H4 co-reviewers may still escalate to PAUSE/STOP; stale fails closed to read-only.
+    $allowEscalate = ($Identity.State -eq 'lead' -or $Identity.State -eq 'human')
+    if ($rbPause) { $rbPause.IsEnabled = $allowEscalate }
+    if ($rbStop)  { $rbStop.IsEnabled  = $allowEscalate }
+}
+
+function Show-ClientIdentityChooser {
+    param([string]$BoardPath = $script:BlackboardPath)
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
+        if ($txtStatus) { $txtStatus.Text = "Set Identity: open a blackboard file first." }
+        return
+    }
+    $raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
+    $humans = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.kind -eq 'lead' -or $_.kind -eq 'human' })
+    if ($humans.Count -eq 0) { return }
+    $curId = Get-LocalHumanIdentity -BoardPath $BoardPath
+
+    $dlg = New-Object System.Windows.Window
+    $dlg.Title = "This Client's Human Identity (Local Only)"
+    $dlg.Width = 420
+    $dlg.Height = 260
+    $dlg.WindowStartupLocation = [System.Windows.WindowStartupLocation]::CenterOwner
+    $dlg.Owner = $window
+    $dlg.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1E1E2E")
+    $dlg.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#CDD6F4")
+
+    $sp = New-Object System.Windows.Controls.StackPanel
+    $sp.Margin = New-Object System.Windows.Thickness(12)
+    $lbl = New-Object System.Windows.Controls.TextBlock
+    $lbl.Text = "Choose who is using THIS PC for this board (saved locally in `$HOME\.blackboard\config.json, not shared .ai/clients.json):"
+    $lbl.TextWrapping = "Wrap"
+    $lbl.Margin = "0,0,0,8"
+    [void]$sp.Children.Add($lbl)
+
+    $cb = New-Object System.Windows.Controls.ComboBox
+    $cb.Margin = "0,0,0,8"
+    $selIdx = 0
+    for ($i = 0; $i -lt $humans.Count; $i++) {
+        $p = $humans[$i]
+        $it = New-Object System.Windows.Controls.ComboBoxItem
+        $tagTxt = if ($p.kind -eq 'lead') { "Lead" } elseif ($p.id -match '^human-(\d+)$') { "H$($Matches[1])" } else { $p.id }
+        $it.Content = "$($p.name) [$tagTxt]"
+        $it.Tag = $p.id
+        $pClr = Resolve-HumanColor -Color $p.color -Kind $p.kind
+        $it.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($pClr)
+        $it.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1E1E2E")
+        [void]$cb.Items.Add($it)
+        if ($p.id -eq $curId) { $selIdx = $i }
+    }
+    $cb.SelectedIndex = $selIdx
+    [void]$sp.Children.Add($cb)
+
+    $note = New-Object System.Windows.Controls.TextBlock
+    $note.Text = "Convenience guard against accidental Lead edits — not authentication/access control."
+    $note.FontSize = 10
+    $note.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6ADC8")
+    $note.TextWrapping = "Wrap"
+    $note.Margin = "0,0,0,12"
+    [void]$sp.Children.Add($note)
+
+    $btnRow = New-Object System.Windows.Controls.StackPanel
+    $btnRow.Orientation = "Horizontal"
+    $btnRow.HorizontalAlignment = "Right"
+    $btnSave = New-Object System.Windows.Controls.Button; $btnSave.Content = "Use This Identity"; $btnSave.Padding = "12,4"; $btnSave.Margin = "0,0,6,0"
+    $btnCancel = New-Object System.Windows.Controls.Button; $btnCancel.Content = "Cancel"; $btnCancel.Padding = "12,4"
+    $btnCancel.add_Click({ $dlg.Close() })
+    $btnSave.add_Click({
+        if ($cb.SelectedItem -and $cb.SelectedItem.Tag) {
+            $chosenId = [string]$cb.SelectedItem.Tag
+            [void](Save-LocalHumanIdentity -BoardPath $BoardPath -ParticipantId $chosenId)
+            $freshRaw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
+            $newId = Resolve-ActiveClientIdentity -BoardPath $BoardPath -Raw $freshRaw
+            Apply-ClientIdentityUiState -Identity $newId
+            if ($txtStatus) { $txtStatus.Text = "Using this client as: $($newId.Name) ($($newId.Id))." }
+        }
+        $dlg.Close()
+    })
+    [void]$btnRow.Children.Add($btnSave)
+    [void]$btnRow.Children.Add($btnCancel)
+    [void]$sp.Children.Add($btnRow)
+    $dlg.Content = $sp
+    [void]$dlg.ShowDialog()
+}
+
+if ($btnClientIdentity) {
+    $btnClientIdentity.add_Click({ Show-ClientIdentityChooser })
 }
 
 if ($btnHuman1) { $btnHuman1.add_Click({ Show-HumanLeadWindow }) }
@@ -11976,6 +12211,128 @@ DS-PAD-UNCHANGED
         Add-Pass "AG94_BOTH_BARES_DEDUPE"
     } else {
         Add-Fail "AG94_BOTH_BARES_DEDUPE count=$($ag94Shared.Count) pref=$ag94Pref vals=$($ag94Shared -join ' | ')"
+    }
+
+    # HUM18: Local per-client human identity (two simulated local configs, H2 guards, stale fail-closed, preserve config, rename/color survival).
+    $hum18Dir = Join-Path ([System.IO.Path]::GetTempPath()) ("bb-hum18-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $hum18Dir -Force | Out-Null
+    $origUCDir   = $script:UserConfigDir
+    $origUCPath  = $script:UserConfigPath
+    $origActiveI = $script:ActiveClientIdentity
+    $origSuppressSave = $script:SuppressConfigSave
+    $origPromptEn  = $txtPrompt.IsEnabled
+    $origAlignEn   = $txtAlignment.IsEnabled
+    $origCloseEn   = $btnCloseProject.IsEnabled
+    $origH1BtnEn   = $btnHuman1.IsEnabled
+    $origGoEn      = $rbGo.IsEnabled
+    $origPauseEn   = $rbPause.IsEnabled
+    $origStopEn    = $rbStop.IsEnabled
+    try {
+        $script:SuppressConfigSave = $false
+        $h18Board = Join-Path $hum18Dir "blackboard.md"
+        $h18Seed = @(
+            "# Dual-Session Agent Blackboard",
+            "",
+            '> **Flow Control**: `🔴 ALL STOP`',
+            '> **Project Phase**: `implement`',
+            "",
+            "## Agent Roles & Safety",
+            "",
+            "| Participant | Active Role | Status | Sign-off (Complete) |",
+            "|-------------|-------------|--------|---------------------|",
+            '| **Steven (Lead)** | `lead` | Active | [ ] | <!-- id:human-1 color:#F9E2AF -->',
+            '| **nick** | `co-reviewer` | Active | [ ] | <!-- id:human-2 color:#89B4FA -->',
+            '| **Cursor** | `implement` | Active | [ ] |',
+            '| **Gemini** | `review` | Active | [ ] |',
+            "",
+            "## Working Notes & Scratchpads",
+            "",
+            "### Steven (Lead)",
+            "- Lead note.",
+            "",
+            "### nick",
+            "Nick note."
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($h18Board, $h18Seed, (New-Object System.Text.UTF8Encoding($false)))
+
+        $pc1Dir = Join-Path $hum18Dir "pc1"; New-Item -ItemType Directory -Path $pc1Dir -Force | Out-Null
+        $pc2Dir = Join-Path $hum18Dir "pc2"; New-Item -ItemType Directory -Path $pc2Dir -Force | Out-Null
+
+        # PC1 chooses Lead (human-1); PC2 chooses nick (human-2)
+        $script:UserConfigDir  = $pc1Dir
+        $script:UserConfigPath = Join-Path $pc1Dir "config.json"
+        $s1Ok = Save-LocalHumanIdentity -BoardPath $h18Board -ParticipantId "human-1"
+        Save-LastOpenedRepo -repoPath "C:\Temp\FakeRepo"
+        $cfg1After = Get-UserBlackboardConfig
+        $id1 = Resolve-ActiveClientIdentity -BoardPath $h18Board -Raw $h18Seed
+
+        $script:UserConfigDir  = $pc2Dir
+        $script:UserConfigPath = Join-Path $pc2Dir "config.json"
+        $s2Ok = Save-LocalHumanIdentity -BoardPath $h18Board -ParticipantId "human-2"
+        $id2 = Resolve-ActiveClientIdentity -BoardPath $h18Board -Raw $h18Seed
+
+        $boardAfter = [System.IO.File]::ReadAllText($h18Board, [System.Text.Encoding]::UTF8)
+        $noBoardLeak = ($boardAfter -notmatch 'myHumanId')
+        $twoCfgOk = $s1Ok -and $s2Ok -and ($id1.State -eq 'lead') -and ($id2.State -eq 'human') -and ($id2.Name -eq 'nick') -and ($id2.Color -eq '#89B4FA') -and $noBoardLeak
+        $preserveOk = ($cfg1After.lastOpenedRepo -eq "C:\Temp\FakeRepo") -and ((Get-LocalIdentityBoardKey -BoardPath $h18Board) -and (Get-Content (Join-Path $pc1Dir "config.json") -Raw | ConvertFrom-Json).myHumanIds.PSObject.Properties.Count -ge 1)
+
+        if ($twoCfgOk -and $preserveOk) {
+            Add-Pass "HUM18_TWO_LOCAL_CONFIGS_AND_PRESERVE"
+        } else {
+            Add-Fail "HUM18_TWO_LOCAL_CONFIGS_AND_PRESERVE two=$twoCfgOk preserve=$preserveOk id1=$($id1.State) id2=$($id2.State)/$($id2.Name)/$($id2.Color)"
+        }
+
+        # Apply H2 identity: Lead-only controls disabled, PAUSE/STOP/identity button enabled, GO resume blocked.
+        Apply-ClientIdentityUiState -Identity $id2
+        $h2GuardOk = (-not $txtPrompt.IsEnabled) -and (-not $txtAlignment.IsEnabled) -and (-not $btnCloseProject.IsEnabled) -and
+                     (-not $btnHuman1.IsEnabled) -and (-not $rbGo.IsEnabled) -and
+                     $rbPause.IsEnabled -and $rbStop.IsEnabled -and $btnClientIdentity.IsEnabled -and
+                     ([string]$btnClientIdentity.Content -match 'nick')
+        $resumeBlocked = -not (Save-FlowControlImmediate -BoardPath $h18Board -RequestedFlow '🟢 GO')
+        $afterTryGo = [System.IO.File]::ReadAllText($h18Board, [System.Text.Encoding]::UTF8)
+        $stillStop = ($afterTryGo -match 'ALL STOP')
+        if ($h2GuardOk -and $resumeBlocked -and $stillStop) {
+            Add-Pass "HUM18_H2_CONTROLS_AND_FLOW"
+        } else {
+            Add-Fail "HUM18_H2_CONTROLS_AND_FLOW guard=$h2GuardOk blocked=$resumeBlocked stillStop=$stillStop"
+        }
+
+        # Rename & recolor human-2 -> identity still matches and reflects new name/color.
+        $rn = Save-Human2ParticipantUpdate -BoardPath $h18Board -ParticipantId "human-2" -DisplayName "NickR" -Role "co-reviewer" -Notes "Nick note." -SignedOff $false -Color "#A6E3A1"
+        $id2After = Resolve-ActiveClientIdentity -BoardPath $h18Board
+        Apply-ClientIdentityUiState -Identity $id2After
+        if ($rn.Ok -and $id2After.State -eq 'human' -and $id2After.Name -eq 'NickR' -and $id2After.Color -eq '#A6E3A1' -and ([string]$btnClientIdentity.Content -match 'NickR')) {
+            Add-Pass "HUM18_SURVIVES_RENAME_COLOR"
+        } else {
+            Add-Fail "HUM18_SURVIVES_RENAME_COLOR ok=$($rn.Ok) state=$($id2After.State) name=$($id2After.Name) color=$($id2After.Color)"
+        }
+
+        # Stale identity fails closed (never defaults to Lead).
+        [void](Save-LocalHumanIdentity -BoardPath $h18Board -ParticipantId "human-99")
+        $idStale = Resolve-ActiveClientIdentity -BoardPath $h18Board
+        Apply-ClientIdentityUiState -Identity $idStale
+        $staleOk = ($idStale.State -eq 'stale') -and ($idStale.ActorKind -eq 'none') -and
+                   (-not $txtPrompt.IsEnabled) -and (-not $btnCloseProject.IsEnabled) -and (-not $rbGo.IsEnabled) -and
+                   (-not $rbPause.IsEnabled) -and (-not $rbStop.IsEnabled) -and $btnClientIdentity.IsEnabled -and
+                   ([string]$btnClientIdentity.Content -match 'Stale')
+        if ($staleOk) {
+            Add-Pass "HUM18_STALE_FAIL_CLOSED"
+        } else {
+            Add-Fail "HUM18_STALE_FAIL_CLOSED state=$($idStale.State) actor=$($idStale.ActorKind) content=$($btnClientIdentity.Content)"
+        }
+    } finally {
+        $script:UserConfigDir        = $origUCDir
+        $script:UserConfigPath       = $origUCPath
+        $script:ActiveClientIdentity = $origActiveI
+        $script:SuppressConfigSave   = $origSuppressSave
+        if ($txtPrompt)       { $txtPrompt.IsEnabled       = $origPromptEn }
+        if ($txtAlignment)    { $txtAlignment.IsEnabled    = $origAlignEn }
+        if ($btnCloseProject) { $btnCloseProject.IsEnabled = $origCloseEn }
+        if ($btnHuman1)       { $btnHuman1.IsEnabled       = $origH1BtnEn }
+        if ($rbGo)            { $rbGo.IsEnabled            = $origGoEn }
+        if ($rbPause)         { $rbPause.IsEnabled         = $origPauseEn }
+        if ($rbStop)          { $rbStop.IsEnabled          = $origStopEn }
+        if (Test-Path -LiteralPath $hum18Dir) { Remove-Item -LiteralPath $hum18Dir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 } finally {
     if (Test-Path -LiteralPath $h27Dir) { Remove-Item -LiteralPath $h27Dir -Recurse -Force -ErrorAction SilentlyContinue }
