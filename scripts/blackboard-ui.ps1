@@ -2559,12 +2559,14 @@ function Get-BoardSeatsFromFile {
     if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) { return $result }
     try {
         $raw = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
-        $ms = [regex]::Matches($raw, '(?m)^\|\s*\*\*([^*|\r\n]+?)\*\*\s*\|\s*`([^`|\r\n]+)`\s*\|')
+        $ms = [regex]::Matches($raw, '(?m)^\|\s*\*\*([^*|\r\n]+?)\*\*\s*\|\s*`([^`|\r\n]+)`\s*\|[^\r\n]*')
         $seats = New-Object System.Collections.Generic.List[string]
         foreach ($m in $ms) {
+            $line = $m.Value
             $who = $m.Groups[1].Value.Trim()
             $role = $m.Groups[2].Value.Trim().ToLowerInvariant()
             if ($role -eq "lead" -or $who -match '(?i)\(Lead\)$' -or $who -eq "Human") { continue }
+            if ($role -match '^(?:human|co-reviewer|co-lead|reviewer-human)$' -or $who -match '(?i)^Human\s*\d+$' -or $line -match '<!--\s*id:human-\d+\s*-->') { continue }
             $norm = Normalize-BoardSeatName $who
             if ($norm) { [void]$seats.Add($norm) }
             if ($seats.Count -ge 2) { break }
