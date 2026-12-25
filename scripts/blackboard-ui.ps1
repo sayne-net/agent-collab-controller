@@ -628,8 +628,9 @@ function Unregister-Project {
 
 function Get-UserBlackboardConfig {
     $empty = [PSCustomObject]@{
-        lastOpenedRepo = ""
-        myHumanIds     = [PSCustomObject]@{}
+        lastOpenedRepo      = ""
+        myHumanIds          = [PSCustomObject]@{}
+        pendingJoinRequests = [PSCustomObject]@{}
     }
     if (-not (Test-Path $script:UserConfigPath)) { return $empty }
     try {
@@ -640,6 +641,9 @@ function Get-UserBlackboardConfig {
         }
         if (-not $json.PSObject.Properties['myHumanIds'] -or -not $json.myHumanIds) {
             $json | Add-Member -NotePropertyName "myHumanIds" -NotePropertyValue ([PSCustomObject]@{}) -Force
+        }
+        if (-not $json.PSObject.Properties['pendingJoinRequests'] -or -not $json.pendingJoinRequests) {
+            $json | Add-Member -NotePropertyName "pendingJoinRequests" -NotePropertyValue ([PSCustomObject]@{}) -Force
         }
         return $json
     } catch {
@@ -1307,8 +1311,9 @@ if (-not ([System.Management.Automation.PSTypeName]"WinHelper").Type) {
                 <StackPanel Grid.Column="3" Margin="6,0,6,0">
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
                         <TextBlock Text="Project Sign-off" FontWeight="Bold" FontSize="11" Foreground="#F9E2AF" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <TextBlock Text="Humans:" FontSize="10" Foreground="#BAC2DE" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                        <ComboBox Name="cbHumanCount" Width="42" SelectedIndex="0" FontSize="10" Padding="4,0" ToolTip="Total human participants (including Human Lead). Shows one button per extra human.">
+                        <Button Name="btnJoinRequests" Content="📨 Join (0)" Visibility="Collapsed" Background="#313244" Foreground="#F9E2AF" BorderBrush="#F9E2AF" BorderThickness="1" FontSize="10" Padding="5,0" Margin="0,0,6,0" ToolTip="Review pending join requests from new human clients"/>
+                        <TextBlock Name="lblHumanCount" Text="Humans:" Visibility="Collapsed" FontSize="10" Foreground="#BAC2DE" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                        <ComboBox Name="cbHumanCount" Visibility="Collapsed" Width="42" SelectedIndex="0" FontSize="10" Padding="4,0" ToolTip="Total human participants (managed via Lead-approved join requests).">
                             <ComboBoxItem Content="1"/>
                             <ComboBoxItem Content="2"/>
                             <ComboBoxItem Content="3"/>
@@ -1794,6 +1799,7 @@ $txtHumanNotes         = $window.FindName("txtHumanNotes")
 $badgeHumanNotesName   = $window.FindName("badgeHumanNotesName")
 $lblHumanNotesBadge    = $window.FindName("lblHumanNotesBadge")
 $btnClientIdentity     = $window.FindName("btnClientIdentity")
+$btnJoinRequests       = $window.FindName("btnJoinRequests")
 $txtNewNoteItem        = $window.FindName("txtNewNoteItem")
 $btnSubmitNoteItem     = $window.FindName("btnSubmitNoteItem")
 $chkEnableTooltips     = $window.FindName("chkEnableTooltips")
@@ -6671,6 +6677,7 @@ function Sync-Human2UiFromRaw {
     if (-not $script:HeadlessTest -and $script:BlackboardPath) {
         $curIdent = Resolve-ActiveClientIdentity -BoardPath $script:BlackboardPath -Raw $Raw
         Apply-ClientIdentityUiState -Identity $curIdent
+        Sync-JoinRequestsUi -BoardPath $script:BlackboardPath
         $bKey = Get-LocalIdentityBoardKey -BoardPath $script:BlackboardPath
         if (($curIdent.State -eq 'unset' -or $curIdent.State -eq 'stale') -and $bKey -and -not $script:ClientIdentityPromptedBoards.ContainsKey($bKey)) {
             $script:ClientIdentityPromptedBoards[$bKey] = $true
@@ -6993,16 +7000,300 @@ function Apply-ClientIdentityUiState {
         $txtPrompt, $txtNewObjectiveItem, $btnSubmitObjectiveItem,
         $txtAlignment, $btnPromoteCode, $btnDemoteCode,
         $txtHumanNotes, $txtNewNoteItem, $btnSubmitNoteItem, $btnPromoteNotes,
-        $btnHuman1, $btnCloseProject, $cbHumanCount,
-        $rbGo, $cbCursorRole, $cbGeminiRole, $chkGateSeat1, $chkGateSeat2, $cbAutoStepMode
+        $btnHuman1, $btnCloseProject, $btnApply, $btnReset, $btnApplyPreset, $cbHumanCount,
+        $rbGo, $cbCursorRole, $cbGeminiRole, $chkGateSeat1, $chkGateSeat2, $cbAutoStepMode,
+        $chkSignHuman, $chkSignCursor, $chkSignGemini, $btnJoinRequests
     )
     foreach ($ctl in $leadControls) {
         if ($ctl) { $ctl.IsEnabled = $allowLead }
     }
-    # H2-H4 co-reviewers may still escalate to PAUSE/STOP; stale fails closed to read-only.
+    # Restrict H2-H4 controls: Lead may manage all slots; a co-reviewer may only edit/sign their own slot; stale/unset locks all.
+    foreach ($slot in 2..4) {
+        $ctlInfo = Get-HumanControlSlot -Slot $slot
+        if (-not $ctlInfo) { continue }
+        $allowThisSlot = $allowLead -or ($Identity.State -eq 'human' -and $Identity.Id -eq $ctlInfo.Id)
+        if ($ctlInfo.Button)   { $ctlInfo.Button.IsEnabled   = $allowThisSlot }
+        if ($ctlInfo.CheckBox) { $ctlInfo.CheckBox.IsEnabled = $allowThisSlot }
+    }
+    # H2-H4 co-reviewers may still escalate to PAUSE/STOP; stale/unset fails closed to read-only.
     $allowEscalate = ($Identity.State -eq 'lead' -or $Identity.State -eq 'human')
     if ($rbPause) { $rbPause.IsEnabled = $allowEscalate }
     if ($rbStop)  { $rbStop.IsEnabled  = $allowEscalate }
+}
+
+function Get-JoinRequestsPath {
+    param([string]$BoardPath = $script:BlackboardPath)
+    if ([string]::IsNullOrWhiteSpace($BoardPath)) { return "" }
+    $dir = [System.IO.Path]::GetDirectoryName($BoardPath)
+    if (-not $dir) { return "" }
+    return (Join-Path $dir "join-requests.json")
+}
+
+function Get-JoinRequests {
+    param([string]$BoardPath = $script:BlackboardPath)
+    $path = Get-JoinRequestsPath -BoardPath $BoardPath
+    if (-not $path -or -not (Test-Path -LiteralPath $path)) { return @() }
+    try {
+        $raw = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+        if ([string]::IsNullOrWhiteSpace($raw)) { return @() }
+        $obj = $raw | ConvertFrom-Json
+        if ($obj -and $obj.PSObject.Properties['requests']) {
+            return @($obj.requests)
+        }
+        return @()
+    } catch {
+        return @()
+    }
+}
+
+function Get-PendingJoinRequests {
+    param([string]$BoardPath = $script:BlackboardPath)
+    return @(Get-JoinRequests -BoardPath $BoardPath | Where-Object { $_.status -eq 'pending' })
+}
+
+function Save-LocalPendingJoinRequest {
+    param(
+        [string]$BoardPath = $script:BlackboardPath,
+        [string]$RequestId
+    )
+    $key = Get-LocalIdentityBoardKey -BoardPath $BoardPath
+    if (-not $key) { return }
+    $cfg = Get-UserBlackboardConfig
+    if (-not $cfg.PSObject.Properties['pendingJoinRequests'] -or -not $cfg.pendingJoinRequests) {
+        $cfg | Add-Member -NotePropertyName "pendingJoinRequests" -NotePropertyValue ([PSCustomObject]@{}) -Force
+    }
+    $cfg.pendingJoinRequests | Add-Member -NotePropertyName $key -NotePropertyValue $RequestId -Force
+    Save-UserBlackboardConfig -Config $cfg
+}
+
+function Get-LocalPendingJoinRequest {
+    param([string]$BoardPath = $script:BlackboardPath)
+    $key = Get-LocalIdentityBoardKey -BoardPath $BoardPath
+    if (-not $key) { return "" }
+    $cfg = Get-UserBlackboardConfig
+    if (-not $cfg -or -not $cfg.pendingJoinRequests) { return "" }
+    $prop = $cfg.pendingJoinRequests.PSObject.Properties[$key]
+    if ($prop -and $prop.Value) { return [string]$prop.Value }
+    return ""
+}
+
+function Submit-JoinRequest {
+    param(
+        [string]$BoardPath = $script:BlackboardPath,
+        [string]$DisplayName,
+        [string]$Color = ""
+    )
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board'; RequestId = '' }
+    }
+    $cleanName = ($DisplayName -replace '[\r\n|]', ' ').Trim()
+    if (-not $cleanName) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'empty_name'; RequestId = '' }
+    }
+    $validColor = Resolve-HumanColor -Color $Color -Kind 'human'
+    if (-not (Lock-BoardLease -BoardPath $BoardPath -Seat 'join-request')) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy'; RequestId = '' }
+    }
+    try {
+        $path = Get-JoinRequestsPath -BoardPath $BoardPath
+        $reqs = @(Get-JoinRequests -BoardPath $BoardPath)
+        $reqId = "jr-" + [guid]::NewGuid().ToString("N").Substring(0, 8)
+        $entry = [PSCustomObject]@{
+            id          = $reqId
+            name        = $cleanName
+            color       = $validColor
+            status      = 'pending'
+            assignedId  = ''
+            requestedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+        }
+        $reqs += $entry
+        $payload = [PSCustomObject]@{ requests = @($reqs) } | ConvertTo-Json -Depth 6
+        Write-TextAtomic -Path $path -Content $payload
+        return [PSCustomObject]@{ Ok = $true; Reason = 'ok'; RequestId = $reqId; Name = $cleanName; Color = $validColor }
+    } catch {
+        return [PSCustomObject]@{ Ok = $false; Reason = $_.Exception.Message; RequestId = '' }
+    } finally {
+        Unlock-BoardLease -BoardPath $BoardPath
+    }
+}
+
+function Approve-JoinRequest {
+    param(
+        [string]$BoardPath = $script:BlackboardPath,
+        [string]$RequestId
+    )
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board'; AssignedId = '' }
+    }
+    if ([string]::IsNullOrWhiteSpace($RequestId)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'missing_request_id'; AssignedId = '' }
+    }
+    $reqs = @(Get-JoinRequests -BoardPath $BoardPath)
+    $target = @($reqs | Where-Object { $_.id -eq $RequestId -and $_.status -eq 'pending' }) | Select-Object -First 1
+    if (-not $target) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'not_found'; AssignedId = '' }
+    }
+    $raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
+    $usedIds = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.kind -eq 'human' } | ForEach-Object { $_.id })
+    $freeSlot = ''
+    foreach ($cand in @('human-2', 'human-3', 'human-4')) {
+        if ($usedIds -notcontains $cand) { $freeSlot = $cand; break }
+    }
+    if (-not $freeSlot) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'no_free_slots'; AssignedId = '' }
+    }
+    $addRes = Save-Human2ParticipantUpdate -BoardPath $BoardPath -ParticipantId $freeSlot -DisplayName ([string]$target.name) -Role 'co-reviewer' -Notes '' -SignedOff $false -Color ([string]$target.color)
+    if (-not $addRes.Ok) {
+        return [PSCustomObject]@{ Ok = $false; Reason = $addRes.Reason; AssignedId = '' }
+    }
+    if (-not (Lock-BoardLease -BoardPath $BoardPath -Seat 'join-approve')) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy'; AssignedId = $freeSlot }
+    }
+    try {
+        $path = Get-JoinRequestsPath -BoardPath $BoardPath
+        $reqsFresh = @(Get-JoinRequests -BoardPath $BoardPath)
+        foreach ($r in $reqsFresh) {
+            if ($r.id -eq $RequestId) {
+                $r.status = 'approved'
+                $r.assignedId = $freeSlot
+            }
+        }
+        $payload = [PSCustomObject]@{ requests = @($reqsFresh) } | ConvertTo-Json -Depth 6
+        Write-TextAtomic -Path $path -Content $payload
+        return [PSCustomObject]@{ Ok = $true; Reason = 'ok'; AssignedId = $freeSlot; Name = [string]$target.name; Color = [string]$target.color }
+    } finally {
+        Unlock-BoardLease -BoardPath $BoardPath
+    }
+}
+
+function Deny-JoinRequest {
+    param(
+        [string]$BoardPath = $script:BlackboardPath,
+        [string]$RequestId
+    )
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board' }
+    }
+    if (-not (Lock-BoardLease -BoardPath $BoardPath -Seat 'join-deny')) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy' }
+    }
+    try {
+        $path = Get-JoinRequestsPath -BoardPath $BoardPath
+        $reqsFresh = @(Get-JoinRequests -BoardPath $BoardPath)
+        $found = $false
+        foreach ($r in $reqsFresh) {
+            if ($r.id -eq $RequestId -and $r.status -eq 'pending') {
+                $r.status = 'denied'
+                $found = $true
+            }
+        }
+        if (-not $found) { return [PSCustomObject]@{ Ok = $false; Reason = 'not_found' } }
+        $payload = [PSCustomObject]@{ requests = @($reqsFresh) } | ConvertTo-Json -Depth 6
+        Write-TextAtomic -Path $path -Content $payload
+        return [PSCustomObject]@{ Ok = $true; Reason = 'ok' }
+    } finally {
+        Unlock-BoardLease -BoardPath $BoardPath
+    }
+}
+
+function Sync-JoinRequestsUi {
+    param([string]$BoardPath = $script:BlackboardPath)
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) { return }
+    # Auto-promote this client's local identity if its own pending join request was approved.
+    $pendingId = Get-LocalPendingJoinRequest -BoardPath $BoardPath
+    if ($pendingId) {
+        $myReq = @(Get-JoinRequests -BoardPath $BoardPath | Where-Object { $_.id -eq $pendingId }) | Select-Object -First 1
+        if ($myReq -and $myReq.status -eq 'approved' -and $myReq.assignedId) {
+            [void](Save-LocalHumanIdentity -BoardPath $BoardPath -ParticipantId ([string]$myReq.assignedId))
+            Save-LocalPendingJoinRequest -BoardPath $BoardPath -RequestId ""
+            $freshRaw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
+            $newId = Resolve-ActiveClientIdentity -BoardPath $BoardPath -Raw $freshRaw
+            Apply-ClientIdentityUiState -Identity $newId
+            if ($txtStatus) { $txtStatus.Text = "Join request approved! Using this client as $($newId.Name) ($($newId.Id))." }
+        } elseif ($myReq -and $myReq.status -eq 'denied') {
+            Save-LocalPendingJoinRequest -BoardPath $BoardPath -RequestId ""
+            if ($txtStatus) { $txtStatus.Text = "Join request for $($myReq.name) was denied by Lead." }
+        }
+    }
+    if ($btnJoinRequests) {
+        $pending = @(Get-PendingJoinRequests -BoardPath $BoardPath)
+        $isLeadNow = ($script:ActiveClientIdentity -and $script:ActiveClientIdentity.State -eq 'lead')
+        if ($pending.Count -gt 0 -and $isLeadNow) {
+            $btnJoinRequests.Content = "📨 Join ($($pending.Count))"
+            $btnJoinRequests.Visibility = [System.Windows.Visibility]::Visible
+            $btnJoinRequests.IsEnabled = $true
+        } else {
+            $btnJoinRequests.Visibility = [System.Windows.Visibility]::Collapsed
+        }
+    }
+}
+
+function Show-JoinRequestsWindow {
+    param([string]$BoardPath = $script:BlackboardPath)
+    $pending = @(Get-PendingJoinRequests -BoardPath $BoardPath)
+    if ($pending.Count -eq 0) {
+        if ($txtStatus) { $txtStatus.Text = "No pending join requests." }
+        return
+    }
+    $dlg = New-Object System.Windows.Window
+    $dlg.Title = "Pending Human Join Requests"
+    $dlg.Width = 440
+    $dlg.Height = 300
+    $dlg.WindowStartupLocation = [System.Windows.WindowStartupLocation]::CenterOwner
+    $dlg.Owner = $window
+    $dlg.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1E1E2E")
+    $dlg.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#CDD6F4")
+
+    $sp = New-Object System.Windows.Controls.StackPanel
+    $sp.Margin = New-Object System.Windows.Thickness(12)
+    foreach ($req in $pending) {
+        $row = New-Object System.Windows.Controls.DockPanel
+        $row.Margin = "0,0,0,8"
+        $reqId = [string]$req.id
+        $btnDeny = New-Object System.Windows.Controls.Button; $btnDeny.Content = "Deny"; $btnDeny.Padding = "8,3"; $btnDeny.Margin = "4,0,0,0"
+        $btnApp  = New-Object System.Windows.Controls.Button; $btnApp.Content = "Approve"; $btnApp.Padding = "8,3"; $btnApp.Margin = "4,0,0,0"
+        $btnApp.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6E3A1")
+        $btnDeny.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#F38BA8")
+        [System.Windows.Controls.DockPanel]::SetDock($btnDeny, [System.Windows.Controls.Dock]::Right)
+        [System.Windows.Controls.DockPanel]::SetDock($btnApp,  [System.Windows.Controls.Dock]::Right)
+        $btnApp.add_Click({
+            $res = Approve-JoinRequest -BoardPath $BoardPath -RequestId $reqId
+            if ($res.Ok) {
+                $newRaw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
+                $script:LastReadBlackboardText = $newRaw
+                Sync-Human2UiFromRaw -Raw $newRaw
+                Sync-JoinRequestsUi -BoardPath $BoardPath
+                if ($txtStatus) { $txtStatus.Text = "Approved $($res.Name) as $($res.AssignedId)." }
+                $dlg.Close()
+            } else {
+                [System.Windows.MessageBox]::Show("Approve failed: $($res.Reason)", "Join Request") | Out-Null
+            }
+        }.GetNewClosure())
+        $btnDeny.add_Click({
+            $res = Deny-JoinRequest -BoardPath $BoardPath -RequestId $reqId
+            if ($res.Ok) {
+                Sync-JoinRequestsUi -BoardPath $BoardPath
+                if ($txtStatus) { $txtStatus.Text = "Denied join request $reqId." }
+                $dlg.Close()
+            } else {
+                [System.Windows.MessageBox]::Show("Deny failed: $($res.Reason)", "Join Request") | Out-Null
+            }
+        }.GetNewClosure())
+        $lbl = New-Object System.Windows.Controls.TextBlock
+        $lbl.Text = "$($req.name) ($($req.requestedAt))"
+        $lbl.VerticalAlignment = "Center"
+        $lbl.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString((Resolve-HumanColor -Color ([string]$req.color) -Kind 'human'))
+        [void]$row.Children.Add($btnDeny)
+        [void]$row.Children.Add($btnApp)
+        [void]$row.Children.Add($lbl)
+        [void]$sp.Children.Add($row)
+    }
+    $dlg.Content = $sp
+    [void]$dlg.ShowDialog()
+}
+
+if ($btnJoinRequests) {
+    $btnJoinRequests.add_Click({ Show-JoinRequestsWindow })
 }
 
 function Show-ClientIdentityChooser {
@@ -7019,7 +7310,7 @@ function Show-ClientIdentityChooser {
     $dlg = New-Object System.Windows.Window
     $dlg.Title = "This Client's Human Identity (Local Only)"
     $dlg.Width = 420
-    $dlg.Height = 260
+    $dlg.Height = 395
     $dlg.WindowStartupLocation = [System.Windows.WindowStartupLocation]::CenterOwner
     $dlg.Owner = $window
     $dlg.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1E1E2E")
@@ -7079,6 +7370,41 @@ function Show-ClientIdentityChooser {
     [void]$btnRow.Children.Add($btnSave)
     [void]$btnRow.Children.Add($btnCancel)
     [void]$sp.Children.Add($btnRow)
+
+    # HUM26: Request to Join as a new co-reviewer (Lead approves next free human-N slot).
+    $sep = New-Object System.Windows.Controls.Separator; $sep.Margin = "0,12,0,8"; [void]$sp.Children.Add($sep)
+    $jrHdr = New-Object System.Windows.Controls.TextBlock; $jrHdr.Text = "New client? Request to Join (Lead approves):"; $jrHdr.FontWeight = "SemiBold"; $jrHdr.Margin = "0,0,0,4"; [void]$sp.Children.Add($jrHdr)
+    $jrGrid = New-Object System.Windows.Controls.Grid; $jrGrid.Margin = "0,0,0,8"
+    $jrC1 = New-Object System.Windows.Controls.ColumnDefinition; $jrC1.Width = "*"
+    $jrC2 = New-Object System.Windows.Controls.ColumnDefinition; $jrC2.Width = "130"
+    [void]$jrGrid.ColumnDefinitions.Add($jrC1); [void]$jrGrid.ColumnDefinitions.Add($jrC2)
+    $tbJrName = New-Object System.Windows.Controls.TextBox; $tbJrName.Margin = "0,0,6,0"; $tbJrName.ToolTip = "Your display name"
+    [System.Windows.Controls.Grid]::SetColumn($tbJrName, 0); [void]$jrGrid.Children.Add($tbJrName)
+    $cbJrClr = New-Object System.Windows.Controls.ComboBox
+    foreach ($cEntry in $script:HumanColorPalette) {
+        $ci = New-Object System.Windows.Controls.ComboBoxItem
+        $ci.Content = $cEntry.Name; $ci.Tag = $cEntry.Hex
+        $ci.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($cEntry.Hex)
+        $ci.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1E1E2E")
+        [void]$cbJrClr.Items.Add($ci)
+    }
+    $cbJrClr.SelectedIndex = 1
+    [System.Windows.Controls.Grid]::SetColumn($cbJrClr, 1); [void]$jrGrid.Children.Add($cbJrClr)
+    [void]$sp.Children.Add($jrGrid)
+    $btnReqJoin = New-Object System.Windows.Controls.Button; $btnReqJoin.Content = "Request to Join"; $btnReqJoin.Padding = "12,4"; $btnReqJoin.HorizontalAlignment = "Right"
+    $btnReqJoin.add_Click({
+        $jrClr = if ($cbJrClr.SelectedItem -and $cbJrClr.SelectedItem.Tag) { [string]$cbJrClr.SelectedItem.Tag } else { "#89B4FA" }
+        $jrRes = Submit-JoinRequest -BoardPath $BoardPath -DisplayName $tbJrName.Text -Color $jrClr
+        if ($jrRes.Ok) {
+            Save-LocalPendingJoinRequest -BoardPath $BoardPath -RequestId $jrRes.RequestId
+            if ($txtStatus) { $txtStatus.Text = "Join request sent for $($jrRes.Name). Waiting for Lead approval." }
+            $dlg.Close()
+        } else {
+            [System.Windows.MessageBox]::Show("Request failed: $($jrRes.Reason)", "Request to Join") | Out-Null
+        }
+    })
+    [void]$sp.Children.Add($btnReqJoin)
+
     $dlg.Content = $sp
     [void]$dlg.ShowDialog()
 }
@@ -7890,7 +8216,8 @@ function Save-BlackboardContent {
                     [bool]$script:ExplicitLeadResumeSnapshot -and
                     $script:ExplicitLeadResumeSnapshot -eq $diskNow
                 )
-                $flowTx = Resolve-FlowControlTransition -DiskFlow $diskFlow -RequestedFlow $flow -ActorKind 'lead' -ExplicitLeadResume:$leadExplicit
+                $saveActorKind = if ($script:ActiveClientIdentity -and $script:ActiveClientIdentity.ActorKind) { [string]$script:ActiveClientIdentity.ActorKind } else { 'lead' }
+                $flowTx = Resolve-FlowControlTransition -DiskFlow $diskFlow -RequestedFlow $flow -ActorKind $saveActorKind -ExplicitLeadResume:$leadExplicit
                 if ($flowTx.Blocked) {
                     $flow = $flowTx.Flow
                     $flowStickyBlocked = $true
@@ -12282,19 +12609,40 @@ DS-PAD-UNCHANGED
             Add-Fail "HUM18_TWO_LOCAL_CONFIGS_AND_PRESERVE two=$twoCfgOk preserve=$preserveOk id1=$($id1.State) id2=$($id2.State)/$($id2.Name)/$($id2.Color)"
         }
 
-        # Apply H2 identity: Lead-only controls disabled, PAUSE/STOP/identity button enabled, GO resume blocked.
+        # Apply H2 identity: Lead-only controls disabled (incl. Reset/Apply/Lead+AI signoffs/other H slots), own H2 + PAUSE/STOP/identity enabled, GO resume blocked.
         Apply-ClientIdentityUiState -Identity $id2
         $h2GuardOk = (-not $txtPrompt.IsEnabled) -and (-not $txtAlignment.IsEnabled) -and (-not $btnCloseProject.IsEnabled) -and
-                     (-not $btnHuman1.IsEnabled) -and (-not $rbGo.IsEnabled) -and
+                     (-not $btnApply.IsEnabled) -and (-not $btnReset.IsEnabled) -and
+                     (-not $chkSignHuman.IsEnabled) -and (-not $chkSignCursor.IsEnabled) -and (-not $chkSignGemini.IsEnabled) -and
+                     (-not $btnHuman1.IsEnabled) -and (-not $btnHuman3.IsEnabled) -and (-not $btnHuman4.IsEnabled) -and
+                     $btnHuman2.IsEnabled -and $chkSignHuman2.IsEnabled -and
+                     (-not $rbGo.IsEnabled) -and
                      $rbPause.IsEnabled -and $rbStop.IsEnabled -and $btnClientIdentity.IsEnabled -and
                      ([string]$btnClientIdentity.Content -match 'nick')
         $resumeBlocked = -not (Save-FlowControlImmediate -BoardPath $h18Board -RequestedFlow '🟢 GO')
         $afterTryGo = [System.IO.File]::ReadAllText($h18Board, [System.Text.Encoding]::UTF8)
         $stillStop = ($afterTryGo -match 'ALL STOP')
-        if ($h2GuardOk -and $resumeBlocked -and $stillStop) {
+        # Also verify full Save-BlackboardContent uses the active H2 actorKind and cannot clear STOP.
+        $origH18Bp = $script:BlackboardPath
+        $origGoChecked = $rbGo.IsChecked
+        try {
+            $script:BlackboardPath = $h18Board
+            $prevS = $script:SuppressFormDirty; $script:SuppressFormDirty = $true
+            $rbGo.IsChecked = $true
+            $script:SuppressFormDirty = $prevS
+            Save-BlackboardContent -customPath $h18Board
+        } finally {
+            $script:BlackboardPath = $origH18Bp
+            $prevS = $script:SuppressFormDirty; $script:SuppressFormDirty = $true
+            $rbGo.IsChecked = $origGoChecked
+            $script:SuppressFormDirty = $prevS
+        }
+        $afterFullSave = [System.IO.File]::ReadAllText($h18Board, [System.Text.Encoding]::UTF8)
+        $fullSaveStillStop = ($afterFullSave -match 'ALL STOP')
+        if ($h2GuardOk -and $resumeBlocked -and $stillStop -and $fullSaveStillStop) {
             Add-Pass "HUM18_H2_CONTROLS_AND_FLOW"
         } else {
-            Add-Fail "HUM18_H2_CONTROLS_AND_FLOW guard=$h2GuardOk blocked=$resumeBlocked stillStop=$stillStop"
+            Add-Fail "HUM18_H2_CONTROLS_AND_FLOW guard=$h2GuardOk blocked=$resumeBlocked stillStop=$stillStop fullSaveStop=$fullSaveStillStop"
         }
 
         # Rename & recolor human-2 -> identity still matches and reflects new name/color.
@@ -12307,18 +12655,53 @@ DS-PAD-UNCHANGED
             Add-Fail "HUM18_SURVIVES_RENAME_COLOR ok=$($rn.Ok) state=$($id2After.State) name=$($id2After.Name) color=$($id2After.Color)"
         }
 
-        # Stale identity fails closed (never defaults to Lead).
+        # Stale identity fails closed (never defaults to Lead; disables all mutation controls incl. Reset/Apply/H2-H4).
         [void](Save-LocalHumanIdentity -BoardPath $h18Board -ParticipantId "human-99")
         $idStale = Resolve-ActiveClientIdentity -BoardPath $h18Board
         Apply-ClientIdentityUiState -Identity $idStale
         $staleOk = ($idStale.State -eq 'stale') -and ($idStale.ActorKind -eq 'none') -and
-                   (-not $txtPrompt.IsEnabled) -and (-not $btnCloseProject.IsEnabled) -and (-not $rbGo.IsEnabled) -and
-                   (-not $rbPause.IsEnabled) -and (-not $rbStop.IsEnabled) -and $btnClientIdentity.IsEnabled -and
-                   ([string]$btnClientIdentity.Content -match 'Stale')
+                   (-not $txtPrompt.IsEnabled) -and (-not $btnCloseProject.IsEnabled) -and
+                   (-not $btnApply.IsEnabled) -and (-not $btnReset.IsEnabled) -and
+                   (-not $chkSignHuman.IsEnabled) -and (-not $chkSignCursor.IsEnabled) -and (-not $chkSignGemini.IsEnabled) -and
+                   (-not $btnHuman2.IsEnabled) -and (-not $btnHuman3.IsEnabled) -and (-not $btnHuman4.IsEnabled) -and
+                   (-not $rbGo.IsEnabled) -and (-not $rbPause.IsEnabled) -and (-not $rbStop.IsEnabled) -and
+                   $btnClientIdentity.IsEnabled -and ([string]$btnClientIdentity.Content -match 'Stale')
         if ($staleOk) {
             Add-Pass "HUM18_STALE_FAIL_CLOSED"
         } else {
             Add-Fail "HUM18_STALE_FAIL_CLOSED state=$($idStale.State) actor=$($idStale.ActorKind) content=$($btnClientIdentity.Content)"
+        }
+
+        # HUM26: Lead-approved join requests (Submit -> Approve next free slot -> auto-promote local id; Deny; full slots).
+        $jr1 = Submit-JoinRequest -BoardPath $h18Board -DisplayName "Alex" -Color "#F5C2E7"
+        $jr2 = Submit-JoinRequest -BoardPath $h18Board -DisplayName "Jordan" -Color "#94E2D5"
+        $jrPend = @(Get-PendingJoinRequests -BoardPath $h18Board)
+        $app1 = Approve-JoinRequest -BoardPath $h18Board -RequestId $jr1.RequestId
+        $deny2 = Deny-JoinRequest -BoardPath $h18Board -RequestId $jr2.RequestId
+        $afterJrBoard = [System.IO.File]::ReadAllText($h18Board, [System.Text.Encoding]::UTF8)
+        $pAlex = @(Get-BoardParticipants -Raw $afterJrBoard | Where-Object { $_.id -eq 'human-3' }) | Select-Object -First 1
+        # Simulate Alex's client polling after approval: auto-promotes local pendingJoinRequestId -> human-3.
+        $pc3Dir = Join-Path $hum18Dir "pc3"; New-Item -ItemType Directory -Path $pc3Dir -Force | Out-Null
+        $script:UserConfigDir  = $pc3Dir
+        $script:UserConfigPath = Join-Path $pc3Dir "config.json"
+        Save-LocalPendingJoinRequest -BoardPath $h18Board -RequestId $jr1.RequestId
+        Sync-JoinRequestsUi -BoardPath $h18Board
+        $alexId = Resolve-ActiveClientIdentity -BoardPath $h18Board
+        # Fill human-4 and verify a 5th human fails with no_free_slots.
+        $jr3 = Submit-JoinRequest -BoardPath $h18Board -DisplayName "Sam" -Color "#FAB387"
+        $app3 = Approve-JoinRequest -BoardPath $h18Board -RequestId $jr3.RequestId
+        $jr4 = Submit-JoinRequest -BoardPath $h18Board -DisplayName "Extra" -Color "#CDD6F4"
+        $app4 = Approve-JoinRequest -BoardPath $h18Board -RequestId $jr4.RequestId
+        $hum26Ok = $jr1.Ok -and $jr2.Ok -and ($jrPend.Count -eq 2) -and
+                   $app1.Ok -and ($app1.AssignedId -eq 'human-3') -and $deny2.Ok -and
+                   ($pAlex -and $pAlex.name -eq 'Alex' -and $pAlex.color -eq '#F5C2E7') -and
+                   ($alexId.State -eq 'human' -and $alexId.Id -eq 'human-3') -and
+                   $app3.Ok -and ($app3.AssignedId -eq 'human-4') -and
+                   (-not $app4.Ok -and $app4.Reason -eq 'no_free_slots')
+        if ($hum26Ok) {
+            Add-Pass "HUM26_JOIN_REQUESTS_FLOW"
+        } else {
+            Add-Fail "HUM26_JOIN_REQUESTS_FLOW jr1=$($jr1.Ok) pend=$($jrPend.Count) app1=$($app1.AssignedId) deny2=$($deny2.Ok) alex=$($alexId.Id) app3=$($app3.AssignedId) app4=$($app4.Reason)"
         }
     } finally {
         $script:UserConfigDir        = $origUCDir
