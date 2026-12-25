@@ -54,7 +54,7 @@ $script:LastImplementerSeat = $null
 $script:PhaseBeforeReconcile = ""
 $script:ReconcileTurns1 = 0
 $script:ReconcileTurns2 = 0
-$script:ControllerRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$script:ControllerRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).ProviderPath
 $script:UserConfigDir = Join-Path $HOME ".blackboard"
 $script:UserConfigPath = Join-Path $script:UserConfigDir "config.json"
 $script:ProjectsRegistryPath = Join-Path $script:UserConfigDir "projects.json"
@@ -592,6 +592,7 @@ function Register-Project {
     $found = $null
     foreach ($p in @($reg.projects)) {
         if ($p.path -and ($p.path.ToLowerInvariant() -eq $key)) { $found = $p; break }
+        if ($p.PSObject.Properties['fallbackPath'] -and $p.fallbackPath -and ((Get-CanonicalProjectPath ([string]$p.fallbackPath)).ToLowerInvariant() -eq $key)) { $found = $p; break }
     }
     if (-not $found) {
         $kind = "folder"
@@ -669,6 +670,80 @@ function Get-ResolvedFilesystemPath {
     }
 }
 
+function Get-ProjectSourceState {
+    param([string]$RepoPath)
+    $empty = [PSCustomObject]@{
+        Project      = $null
+        HasFallback  = $false
+        PrimaryPath  = ""
+        FallbackPath = ""
+        ActiveSource = "none"
+    }
+    if ([string]::IsNullOrWhiteSpace($RepoPath)) { return $empty }
+    $canon = (Get-CanonicalProjectPath $RepoPath).ToLowerInvariant()
+    $reg = Get-ProjectRegistry
+    foreach ($p in @($reg.projects)) {
+        if (-not $p) { continue }
+        $pPath = if ($p.path) { Get-CanonicalProjectPath ([string]$p.path) } else { "" }
+        $fPath = if ($p.PSObject.Properties['fallbackPath'] -and $p.fallbackPath) { Get-CanonicalProjectPath ([string]$p.fallbackPath) } else { "" }
+        $hasFb = -not [string]::IsNullOrWhiteSpace($fPath)
+        if ($pPath -and $pPath.ToLowerInvariant() -eq $canon) {
+            return [PSCustomObject]@{
+                Project      = $p
+                HasFallback  = $hasFb
+                PrimaryPath  = $pPath
+                FallbackPath = $fPath
+                ActiveSource = "primary"
+            }
+        }
+        if ($hasFb -and $fPath.ToLowerInvariant() -eq $canon) {
+            return [PSCustomObject]@{
+                Project      = $p
+                HasFallback  = $true
+                PrimaryPath  = $pPath
+                FallbackPath = $fPath
+                ActiveSource = "fallback"
+            }
+        }
+    }
+    return $empty
+}
+
+function Set-ProjectFallbackPath {
+    param(
+        [string]$PrimaryPath,
+        [string]$FallbackPath
+    )
+    if ([string]::IsNullOrWhiteSpace($PrimaryPath)) { return $false }
+    $canonPrimary = (Get-CanonicalProjectPath $PrimaryPath).ToLowerInvariant()
+    $canonFb = if ([string]::IsNullOrWhiteSpace($FallbackPath)) { "" } else { Get-CanonicalProjectPath $FallbackPath }
+    $reg = Get-ProjectRegistry
+    foreach ($p in @($reg.projects)) {
+        if ($p -and $p.path -and ((Get-CanonicalProjectPath ([string]$p.path)).ToLowerInvariant() -eq $canonPrimary)) {
+            if ($canonFb) {
+                $p | Add-Member -NotePropertyName "fallbackPath" -NotePropertyValue $canonFb -Force
+            } elseif ($p.PSObject.Properties['fallbackPath']) {
+                $p.PSObject.Properties.Remove('fallbackPath')
+            }
+            Save-ProjectRegistry $reg
+            return $true
+        }
+    }
+    return $false
+}
+
+function Resolve-BoardFailoverTarget {
+    param([string]$BoardPath)
+    if ([string]::IsNullOrWhiteSpace($BoardPath)) { return $null }
+    $repoFromBoard = Get-ProjectRootFromTarget $BoardPath
+    $state = Get-ProjectSourceState -RepoPath $repoFromBoard
+    if (-not $state.HasFallback) { return $null }
+    if ($state.ActiveSource -ne "primary") { return $null }
+    $fbBoard = Get-ProjectBoardPath $state.FallbackPath
+    if (Test-PathQuick $fbBoard) { return $fbBoard }
+    return $null
+}
+
 function Resolve-LaunchRepoRoot {
     if (-not [string]::IsNullOrWhiteSpace($TargetRepo)) {
         if (Test-Path -LiteralPath $TargetRepo) {
@@ -682,6 +757,20 @@ function Resolve-LaunchRepoRoot {
         if ($active -and $active.path) {
             $board = Get-ProjectBoardPath $active.path
             if (Test-PathQuick $board) { return [string]$active.path }
+            if ($active.PSObject.Properties['fallbackPath'] -and $active.fallbackPath) {
+                $fbBoard = Get-ProjectBoardPath ([string]$active.fallbackPath)
+                if (Test-PathQuick $fbBoard) {
+                    $ans = [System.Windows.MessageBox]::Show(
+                        "Cannot reach primary board:`n$board`n`nFail over to the local fallback copy?`n$fbBoard",
+                        "Board Connection Failed — Fallback Available",
+                        [System.Windows.MessageBoxButton]::YesNo,
+                        [System.Windows.MessageBoxImage]::Warning
+                    )
+                    if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
+                        return [string]$active.fallbackPath
+                    }
+                }
+            }
         }
     }
     $saved = [string](Get-UserBlackboardConfig).lastOpenedRepo
@@ -1080,6 +1169,10 @@ if (-not ([System.Management.Automation.PSTypeName]"WinHelper").Type) {
                         <TextBlock Text="📋 Board: " FontSize="11" FontWeight="SemiBold" Foreground="#BAC2DE" VerticalAlignment="Center" Margin="0,0,4,0"/>
                         <ComboBox Name="cbRecentBoards" Width="145" Margin="0,0,6,0" ToolTip="Recent project boards (Select to switch)"/>
                         <TextBlock Name="txtBoardPath" Text="" FontSize="10" Foreground="#89B4FA" FontFamily="Consolas, monospace" VerticalAlignment="Center" ToolTip="Active Blackboard.md path (Click to copy)" Cursor="Hand" Margin="0,0,6,0"/>
+                        <Border Name="bdrFallbackBadge" Visibility="Collapsed" Background="#F9E2AF" CornerRadius="3" Padding="5,1" Margin="0,0,5,0" VerticalAlignment="Center" ToolTip="Running on the project's local fallback copy">
+                            <TextBlock Text="⚠ FALLBACK" FontSize="9" FontWeight="Bold" Foreground="#1E1E2E"/>
+                        </Border>
+                        <Button Name="btnSwitchBoardSource" Content="⇄ Use Fallback" Visibility="Collapsed" FontSize="10" Padding="5,1" Margin="0,0,3,0" Background="#45475A" Foreground="#F9E2AF" FontWeight="SemiBold" ToolTip="Switch between primary and fallback board locations"/>
                         <Button Name="btnNewBoard" Content="➕ New Project Board" FontSize="10" Padding="5,1" Margin="0,0,3,0" Background="#313244" Foreground="#A6E3A1" FontWeight="SemiBold" ToolTip="Ask for a folder, create .ai/blackboard.md, and carry the current objective"/>
                         <Button Name="btnAdoptFolder" Content="Adopt" FontSize="10" Padding="5,1" Margin="0,0,3,0" Background="#313244" Foreground="#A6E3A1" ToolTip="Register a folder. An existing board is opened unchanged."/>
                         <Button Name="btnSwitchBoard" Content="📂 Browse" FontSize="10" Padding="5,1" Margin="0,0,3,0" Background="#313244" Foreground="#BAC2DE" ToolTip="Browse to select an existing blackboard.md file"/>
@@ -1408,6 +1501,11 @@ $window = [System.Windows.Markup.XamlReader]::Load($reader)
 $window.Title = "AI Collab Controller - " + $script:AppVersion
 
 $txtBoardPath          = $window.FindName("txtBoardPath")
+$bdrFallbackBadge      = $window.FindName("bdrFallbackBadge")
+$btnSwitchBoardSource  = $window.FindName("btnSwitchBoardSource")
+if ($btnSwitchBoardSource) {
+    $btnSwitchBoardSource.add_Click({ Switch-BoardSource })
+}
 if ($txtBoardPath) {
     $txtBoardPath.Text = $script:BlackboardPath
     $txtBoardPath.Cursor = [System.Windows.Input.Cursors]::Hand
@@ -2547,20 +2645,28 @@ function Populate-RecentBoardsDropdown {
             $item = New-Object System.Windows.Controls.ComboBoxItem
             $label = [string]$proj.name
             if (-not $reachable) {
-                $item.IsEnabled = $false
-                $server = ""
-                if ($board -match '^\\\\([^\\]+)\\') { $server = $Matches[1] }
-                $nameFailed = $false
-                if ($server -and $server -notmatch '^\d{1,3}(\.\d{1,3}){3}$') {
-                    try { $null = [System.Net.Dns]::GetHostAddresses($server) } catch { $nameFailed = $true }
+                $fbBoard = Resolve-BoardFailoverTarget -BoardPath $board
+                if ($fbBoard) {
+                    $label = "⚠ $label (fallback ready)"
+                } else {
+                    $item.IsEnabled = $false
+                    $server = ""
+                    if ($board -match '^\\\\([^\\]+)\\') { $server = $Matches[1] }
+                    $nameFailed = $false
+                    if ($server -and $server -notmatch '^\d{1,3}(\.\d{1,3}){3}$') {
+                        try { $null = [System.Net.Dns]::GetHostAddresses($server) } catch { $nameFailed = $true }
+                    }
+                    $label = if ($nameFailed) { "⛔ $label (name)" } else { "⛔ $label (offline)" }
                 }
-                $label = if ($nameFailed) { "⛔ $label (name)" } else { "⛔ $label (offline)" }
             }
             $item.Content = $label
             $item.Tag = $board
             $item.ToolTip = [string]$proj.path
             $cbRecentBoards.Items.Add($item) | Out-Null
-            if ($activeRoot -and ([string]$proj.path).ToLowerInvariant() -eq $activeRoot) {
+            if ($activeRoot -and (
+                ([string]$proj.path).ToLowerInvariant() -eq $activeRoot -or
+                ($proj.PSObject.Properties['fallbackPath'] -and $proj.fallbackPath -and (Get-CanonicalProjectPath ([string]$proj.fallbackPath)).ToLowerInvariant() -eq $activeRoot)
+            )) {
                 $selectedIdx = $currentIdx
             }
             $currentIdx++
@@ -2574,13 +2680,80 @@ function Populate-RecentBoardsDropdown {
     }
 }
 
+function Update-BoardSourceIndicator {
+    $state = Get-ProjectSourceState -RepoPath $script:RepoRoot
+    $isFallback = ($state.ActiveSource -eq "fallback")
+    if ($bdrFallbackBadge) {
+        $bdrFallbackBadge.Visibility = if ($isFallback) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    }
+    if ($txtBoardPath) {
+        $hex = if ($isFallback) { "#F9E2AF" } else { "#89B4FA" }
+        try {
+            $txtBoardPath.Foreground = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($hex)
+        } catch {}
+    }
+    if ($btnSwitchBoardSource) {
+        if ($state.HasFallback) {
+            $btnSwitchBoardSource.Visibility = [System.Windows.Visibility]::Visible
+            if ($isFallback) {
+                $btnSwitchBoardSource.Content = "⇄ Use Primary"
+                $btnSwitchBoardSource.ToolTip = "Currently on fallback copy.`nSwitch back to primary: $($state.PrimaryPath)`nFallback: $($state.FallbackPath)"
+            } else {
+                $btnSwitchBoardSource.Content = "⇄ Use Fallback"
+                $btnSwitchBoardSource.ToolTip = "Currently on primary copy.`nSwitch to fallback: $($state.FallbackPath)`nPrimary: $($state.PrimaryPath)"
+            }
+        } else {
+            $btnSwitchBoardSource.Visibility = [System.Windows.Visibility]::Collapsed
+        }
+    }
+}
+
+function Switch-BoardSource {
+    $state = Get-ProjectSourceState -RepoPath $script:RepoRoot
+    if (-not $state.HasFallback) {
+        if ($txtStatus) { $txtStatus.Text = "No fallback path configured for this project." }
+        return
+    }
+    $targetLabel = if ($state.ActiveSource -eq "fallback") { "primary" } else { "fallback" }
+    $targetRoot  = if ($state.ActiveSource -eq "fallback") { $state.PrimaryPath } else { $state.FallbackPath }
+    $targetBoard = Get-ProjectBoardPath $targetRoot
+    if (-not (Test-PathQuick $targetBoard)) {
+        [System.Windows.MessageBox]::Show(
+            "Cannot switch to $targetLabel board (unreachable):`n$targetBoard",
+            "Switch Board Source",
+            [System.Windows.MessageBoxButton]::OK,
+            [System.Windows.MessageBoxImage]::Warning
+        ) | Out-Null
+        return
+    }
+    if (-not (Confirm-DiscardUnsavedEdits -actionName "switching to $targetLabel board")) { return }
+    Set-ActiveBlackboardPath -targetPath $targetBoard
+}
+
 function Set-ActiveBlackboardPath {
     param([string]$targetPath)
     
     if ([string]::IsNullOrWhiteSpace($targetPath)) { return }
     if (-not (Test-Path $targetPath)) {
-        [System.Windows.MessageBox]::Show("Blackboard file not found: $targetPath", "Switch Blackboard", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning)
-        return
+        $fbBoard = Resolve-BoardFailoverTarget -BoardPath $targetPath
+        if ($fbBoard) {
+            $ans = [System.Windows.MessageBox]::Show(
+                "Cannot reach primary board:`n$targetPath`n`nFail over to the local fallback copy?`n$fbBoard",
+                "Board Connection Failed — Fallback Available",
+                [System.Windows.MessageBoxButton]::YesNo,
+                [System.Windows.MessageBoxImage]::Warning
+            )
+            if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
+                $targetPath = $fbBoard
+            } else {
+                Populate-RecentBoardsDropdown
+                return
+            }
+        } else {
+            [System.Windows.MessageBox]::Show("Blackboard file not found: $targetPath", "Switch Blackboard", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning)
+            Populate-RecentBoardsDropdown
+            return
+        }
     }
     if ($script:BlackboardPath -and ($script:BlackboardPath -ne $targetPath)) {
         Unlock-BoardLease $script:BlackboardPath
@@ -2622,6 +2795,7 @@ function Set-ActiveBlackboardPath {
             $txtBoardPath.Text = $script:BlackboardPath
             $txtBoardPath.ToolTip = "Active Blackboard.md path (Click to copy):`n$script:BlackboardPath"
         }
+        Update-BoardSourceIndicator
         $window.Title = "AI Collab Controller - " + $script:AppVersion + " [" + $script:ProjectName + "]"
 
         $script:FormDirty = $false
@@ -2647,7 +2821,28 @@ function Set-ActiveBlackboardPath {
 
 function Reload-ActiveBlackboard {
     param([switch]$force)
-    if (-not (Test-Path $script:BlackboardPath)) { return }
+    if (-not (Test-Path $script:BlackboardPath)) {
+        $fbBoard = Resolve-BoardFailoverTarget -BoardPath $script:BlackboardPath
+        if ($fbBoard) {
+            $ans = [System.Windows.MessageBox]::Show(
+                "Lost connection to primary board:`n$script:BlackboardPath`n`nFail over to the local fallback copy?`n$fbBoard",
+                "Board Connection Failed — Fallback Available",
+                [System.Windows.MessageBoxButton]::YesNo,
+                [System.Windows.MessageBoxImage]::Warning
+            )
+            if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
+                Set-ActiveBlackboardPath -targetPath $fbBoard
+            }
+        } else {
+            [System.Windows.MessageBox]::Show(
+                "Board is unreachable:`n$script:BlackboardPath",
+                "Board Connection Failed",
+                [System.Windows.MessageBoxButton]::OK,
+                [System.Windows.MessageBoxImage]::Warning
+            ) | Out-Null
+        }
+        return
+    }
     if (-not $force) {
         if ($script:FormDirty) {
             $res = [System.Windows.MessageBox]::Show(
@@ -2682,6 +2877,7 @@ function Reload-ActiveBlackboard {
 
 Populate-SeatClientDropdowns
 Populate-RecentBoardsDropdown
+Update-BoardSourceIndicator
 
 if ($cbSeat1Client) {
     $cbSeat1Client.add_SelectionChanged({
@@ -9767,6 +9963,86 @@ try {
 } finally {
     if ($baDir -and (Test-Path -LiteralPath $baDir)) {
         Remove-Item -LiteralPath $baDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# FALLBACK_PATH: verify fallbackPath registration, failover resolution, no duplicate rows, and UI indicator/toggle
+$fbTmpRoot = Join-Path $env:TEMP ("acc-fallback-test-" + [guid]::NewGuid().ToString("N"))
+$fbPrimary = Join-Path $fbTmpRoot "primary"
+$fbStandby = Join-Path $fbTmpRoot "standby"
+$origRepoRoot = $script:RepoRoot
+$origRegPath  = $script:ProjectsRegistryPath
+try {
+    New-Item -ItemType Directory -Force -Path (Join-Path $fbPrimary ".ai"), (Join-Path $fbStandby ".ai") | Out-Null
+    $fbPrimaryBoard = Join-Path $fbPrimary ".ai\blackboard.md"
+    $fbStandbyBoard = Join-Path $fbStandby ".ai\blackboard.md"
+    [System.IO.File]::WriteAllText($fbStandbyBoard, "# standby", [System.Text.Encoding]::UTF8)
+
+    $tempRegPath = Join-Path $fbTmpRoot "projects.json"
+    $script:ProjectsRegistryPath = $tempRegPath
+    $seedReg = [PSCustomObject]@{
+        schemaVersion   = 1
+        activeProjectId = "fb-test-1"
+        projects        = @(
+            [PSCustomObject]@{
+                id            = "fb-test-1"
+                name          = "primary"
+                path          = $fbPrimary
+                kind          = "folder"
+                pinned        = $false
+                lastOpenedUtc = ""
+                seats         = [PSCustomObject]@{ seat1 = ""; seat2 = "" }
+            }
+        )
+    }
+    Save-ProjectRegistry $seedReg
+    $setOk = Set-ProjectFallbackPath -PrimaryPath $fbPrimary -FallbackPath $fbStandby
+
+    # Registering the fallback path must NOT create a duplicate project row
+    $null = Register-Project -Path $fbStandby
+    $regAfter = Get-ProjectRegistry
+    $rowCount = @($regAfter.projects).Count
+
+    $statePrimary = Get-ProjectSourceState -RepoPath $fbPrimary
+    $stateFallback = Get-ProjectSourceState -RepoPath $fbStandby
+    $failoverHit = Resolve-BoardFailoverTarget -BoardPath $fbPrimaryBoard
+
+    # Missing fallback board must return $null
+    Remove-Item -LiteralPath $fbStandbyBoard -Force
+    $failoverMiss = Resolve-BoardFailoverTarget -BoardPath $fbPrimaryBoard
+    [System.IO.File]::WriteAllText($fbStandbyBoard, "# standby", [System.Text.Encoding]::UTF8)
+
+    if ($setOk -and $rowCount -eq 1 -and $statePrimary.ActiveSource -eq "primary" -and $statePrimary.HasFallback -and $stateFallback.ActiveSource -eq "fallback" -and $failoverHit -eq $fbStandbyBoard -and $null -eq $failoverMiss) {
+        Add-Pass "FALLBACK_PATH_ROUNDTRIP"
+    } else {
+        Add-Fail "FALLBACK_PATH_ROUNDTRIP set=$setOk rows=$rowCount p=$($statePrimary.ActiveSource) f=$($stateFallback.ActiveSource) hit=[$failoverHit] miss=[$failoverMiss]"
+    }
+
+    # UI badge & toggle button states
+    $script:RepoRoot = $fbPrimary
+    Update-BoardSourceIndicator
+    $onPrimaryOk = ($bdrFallbackBadge.Visibility -eq [System.Windows.Visibility]::Collapsed) -and ($btnSwitchBoardSource.Visibility -eq [System.Windows.Visibility]::Visible) -and ($btnSwitchBoardSource.Content -eq "⇄ Use Fallback")
+
+    $script:RepoRoot = $fbStandby
+    Update-BoardSourceIndicator
+    $onFallbackOk = ($bdrFallbackBadge.Visibility -eq [System.Windows.Visibility]::Visible) -and ($btnSwitchBoardSource.Visibility -eq [System.Windows.Visibility]::Visible) -and ($btnSwitchBoardSource.Content -eq "⇄ Use Primary")
+
+    $null = Set-ProjectFallbackPath -PrimaryPath $fbPrimary -FallbackPath ""
+    $script:RepoRoot = $fbPrimary
+    Update-BoardSourceIndicator
+    $noFbOk = ($bdrFallbackBadge.Visibility -eq [System.Windows.Visibility]::Collapsed) -and ($btnSwitchBoardSource.Visibility -eq [System.Windows.Visibility]::Collapsed)
+
+    if ($onPrimaryOk -and $onFallbackOk -and $noFbOk) {
+        Add-Pass "FALLBACK_UI_INDICATOR"
+    } else {
+        Add-Fail "FALLBACK_UI_INDICATOR primary=$onPrimaryOk fallback=$onFallbackOk noFb=$noFbOk"
+    }
+} finally {
+    $script:RepoRoot = $origRepoRoot
+    $script:ProjectsRegistryPath = $origRegPath
+    Update-BoardSourceIndicator
+    if (Test-Path -LiteralPath $fbTmpRoot) {
+        Remove-Item -LiteralPath $fbTmpRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
