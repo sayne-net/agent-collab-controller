@@ -65,6 +65,30 @@ $script:DriveUncQueryCount = 0
 $script:UncServerUp = @{}
 $script:UncServerProbeUtc = @{}
 $script:UncServerProbeSeconds = 30
+$script:ActiveClientIdentity = $null
+
+function Test-ActiveClientIsLead {
+    return ($null -ne $script:ActiveClientIdentity -and $script:ActiveClientIdentity.State -eq 'lead')
+}
+
+function Test-CodexNewChatTargeted {
+    param([string]$Seat1, [string]$Seat2, [string]$Target)
+    if ($Target -eq "Both") { return ($Seat1 -eq "Codex" -or $Seat2 -eq "Codex") }
+    if ($Target -eq "Seat1") { return ($Seat1 -eq "Codex") }
+    if ($Target -eq "Seat2") { return ($Seat2 -eq "Codex") }
+    return $false
+}
+
+function Test-RelaunchScriptLocked {
+    if (-not $script:DiskScriptIsNewer) { return $false }
+    $secondsSinceWrite = if ($script:NewerScriptSinceUtc) { ([DateTime]::UtcNow - $script:NewerScriptSinceUtc).TotalSeconds } else { 999 }
+    $isImplementActive = ((Get-PhaseString) -eq "implement" -or ($cbCursorRole -and $cbCursorRole.Text -eq "implement") -or ($cbGeminiRole -and $cbGeminiRole.Text -eq "implement"))
+    return (($secondsSinceWrite -lt 4) -or ($isImplementActive -and $secondsSinceWrite -lt 6))
+}
+
+function Test-RelaunchButtonAllowed {
+    return ((Test-ActiveClientIsLead) -and -not (Test-RelaunchScriptLocked))
+}
 
 function Test-SameFullPath {
     param([string]$left, [string]$right)
@@ -2396,9 +2420,7 @@ function Sync-CodexNewChatState {
 
     if (-not $chkNewChatKickoff) { return }
 
-    $isCodexTargeted = ($target -eq "Both" -and ($seat1 -eq "Codex" -or $seat2 -eq "Codex")) -or `
-                       ($target -eq "Seat1" -and $seat1 -eq "Codex") -or `
-                       ($target -eq "Seat2" -and $seat2 -eq "Codex")
+    $isCodexTargeted = Test-CodexNewChatTargeted -Seat1 $seat1 -Seat2 $seat2 -Target $target
 
     if ($isCodexTargeted) {
         $wasChecked = $chkNewChatKickoff.IsChecked
@@ -2412,7 +2434,7 @@ function Sync-CodexNewChatState {
         }
         $script:LastCodexTargeted = $true
     } else {
-        $chkNewChatKickoff.IsEnabled = $true
+        $chkNewChatKickoff.IsEnabled = (Test-ActiveClientIsLead)
         $chkNewChatKickoff.Opacity = 1.0
         if ($script:MasterTooltips -and $script:MasterTooltips["chkNewChatKickoff"]) {
             $chkNewChatKickoff.ToolTip = $script:MasterTooltips["chkNewChatKickoff"]
@@ -6976,7 +6998,6 @@ function Show-HumanLeadWindow {
     [void]$dlg.ShowDialog()
 }
 
-$script:ActiveClientIdentity = $null
 $script:ClientIdentityPromptedBoards = @{}
 
 function Resolve-ActiveClientIdentity {
@@ -7019,10 +7040,6 @@ function Get-MainWindowInteractiveControlNames {
         }
     }
     return @($names | Sort-Object)
-}
-
-function Test-ActiveClientIsLead {
-    return ($null -ne $script:ActiveClientIdentity -and $script:ActiveClientIdentity.State -eq 'lead')
 }
 
 function Get-ClientIdentityControlPolicy {
@@ -7115,8 +7132,6 @@ function Get-ClientIdentityControlPolicy {
     }
 }
 
-$script:IdentityDisabledControls = @{}
-
 function Apply-ClientIdentityUiState {
     param($Identity)
     if (-not $Identity) { $Identity = [PSCustomObject]@{ State = 'unset'; Id = ''; Name = ''; Color = '#F9E2AF'; ActorKind = 'none' } }
@@ -7156,7 +7171,14 @@ function Apply-ClientIdentityUiState {
     $inventory = Get-MainWindowInteractiveControlNames
     $allowLead = ($Identity.State -eq 'lead')
     $allowEscalate = ($Identity.State -eq 'lead' -or $Identity.State -eq 'human')
-    # Default-deny: compute desired state (default $false), then assign ONLY when it differs (prevents focus drop on 2s sync ticks).
+    $kickoffTargetTag = "Both"
+    if ($cbKickoffTarget -and $cbKickoffTarget.SelectedItem) {
+        $candidateTag = [string]$cbKickoffTarget.SelectedItem.Tag
+        if ($candidateTag -in @('Both', 'Seat1', 'Seat2')) { $kickoffTargetTag = $candidateTag }
+    }
+    $codexTargeted = Test-CodexNewChatTargeted -Seat1 (Get-Seat1Client) -Seat2 (Get-Seat2Client) -Target $kickoffTargetTag
+    $relaunchBlocked = Test-RelaunchScriptLocked
+    # Default-deny: compute the effective desired state (identity grant AND any feature lock), then assign ONLY when it differs.
     foreach ($name in $inventory) {
         $ctl = if ($window) { $window.FindName($name) } else { $null }
         if (-not $ctl) { continue }
@@ -7178,14 +7200,10 @@ function Apply-ClientIdentityUiState {
                 $desired = $false
             }
         }
-        if (-not $desired) {
-            if ([bool]$ctl.IsEnabled) {
-                $ctl.IsEnabled = $false
-                $script:IdentityDisabledControls[$name] = $true
-            }
-        } elseif ($script:IdentityDisabledControls.ContainsKey($name)) {
-            $ctl.IsEnabled = $true
-            $script:IdentityDisabledControls.Remove($name)
+        if ($name -eq 'chkNewChatKickoff' -and $codexTargeted) { $desired = $false }
+        if ($name -eq 'btnRelaunch' -and $relaunchBlocked) { $desired = $false }
+        if ([bool]$ctl.IsEnabled -ne [bool]$desired) {
+            $ctl.IsEnabled = $desired
         }
     }
     # Sync context-menu Promote items on AI response RichTextBoxes (not in named interactive inventory).
@@ -9514,13 +9532,9 @@ if ($btnCompareNotes) {
 
 function Invoke-ControllerRelaunch {
     param([switch]$force)
-    if (-not $force -and $script:DiskScriptIsNewer) {
-        $secondsSinceWrite = if ($script:NewerScriptSinceUtc) { ([DateTime]::UtcNow - $script:NewerScriptSinceUtc).TotalSeconds } else { 999 }
-        $isImplementActive = ((Get-PhaseString) -eq "implement" -or ($cbCursorRole -and $cbCursorRole.Text -eq "implement") -or ($cbGeminiRole -and $cbGeminiRole.Text -eq "implement"))
-        if (($secondsSinceWrite -lt 4) -or ($isImplementActive -and $secondsSinceWrite -lt 6)) {
-            [System.Windows.MessageBox]::Show("An AI is actively updating the controller's code.`n`nPlease wait until the update finishes before relaunching.", "Relaunch Locked", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Information)
-            return
-        }
+    if (-not $force -and (Test-RelaunchScriptLocked)) {
+        [System.Windows.MessageBox]::Show("An AI is actively updating the controller's code.`n`nPlease wait until the update finishes before relaunching.", "Relaunch Locked", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Information)
+        return
     }
     if (-not $force -and $script:FormDirty) {
         if (-not (Test-ActiveClientIsLead)) {
@@ -9684,9 +9698,7 @@ $timer.add_Tick({
                     $script:NewerScriptSinceUtc = [DateTime]::UtcNow
                 }
 
-                $secondsSinceWrite = if ($script:NewerScriptSinceUtc) { ([DateTime]::UtcNow - $script:NewerScriptSinceUtc).TotalSeconds } else { 999 }
-                $isImplementActive = ((Get-PhaseString) -eq "implement" -or ($cbCursorRole -and $cbCursorRole.Text -eq "implement") -or ($cbGeminiRole -and $cbGeminiRole.Text -eq "implement"))
-                $aiActivelyUpdating = ($secondsSinceWrite -lt 4) -or ($isImplementActive -and $secondsSinceWrite -lt 6)
+                $aiActivelyUpdating = Test-RelaunchScriptLocked
 
                 Update-PromptButtonsLockState -locked $true
 
@@ -9701,7 +9713,7 @@ $timer.add_Tick({
                         $btnRelaunch.FontWeight = [System.Windows.FontWeights]::SemiBold
                         $btnRelaunch.ToolTip = "scripts/blackboard-ui.ps1 is actively being updated by an AI. Relaunch will unlock when write activity settles."
                     } else {
-                        $btnRelaunch.IsEnabled = $true
+                        $btnRelaunch.IsEnabled = (Test-RelaunchButtonAllowed)
                         $script:RelaunchFlashToggle = -not $script:RelaunchFlashToggle
                         $flashBg = if ($script:RelaunchFlashToggle) { "#F9E2AF" } else { "#FAB387" }
                         $flashBorder = if ($script:RelaunchFlashToggle) { "#FAB387" } else { "#F9E2AF" }
@@ -9720,7 +9732,7 @@ $timer.add_Tick({
                     $script:DiskScriptIsNewer = $false
                     Update-PromptButtonsLockState -locked $false
                     if ($btnRelaunch) {
-                        $btnRelaunch.IsEnabled = $true
+                        $btnRelaunch.IsEnabled = (Test-RelaunchButtonAllowed)
                         $btnRelaunch.Content = "⏭️ Relaunch"
                         $btnRelaunch.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#313244")
                         $btnRelaunch.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#CDD6F4")
@@ -13101,21 +13113,62 @@ DS-PAD-UNCHANGED
         $prevAlignText = $txtAlignment.Text
         Promote-SelectedBulletToAlignment -rtbSource $rtbCursorLast -seatName "Cursor"
         $promoteRefused = ($txtAlignment.Text -eq $prevAlignText)
-        # Verify feature-disabled controls (chkNewChatKickoff, locked btnRelaunch) stay disabled across Lead sync ticks.
-        Apply-ClientIdentityUiState -Identity $leadIdentityObj
-        $chkNewChatKickoff.IsEnabled = $false
-        $btnRelaunch.IsEnabled = $false
-        $script:IdentityDisabledControls.Remove('chkNewChatKickoff')
-        $script:IdentityDisabledControls.Remove('btnRelaunch')
-        Apply-ClientIdentityUiState -Identity $leadIdentityObj
-        $featureDisablePreserved = (-not $chkNewChatKickoff.IsEnabled) -and (-not $btnRelaunch.IsEnabled)
-        # Restore both for clean subsequent state.
-        $chkNewChatKickoff.IsEnabled = $true
-        $btnRelaunch.IsEnabled = $true
-        if ($invNames.Count -ge 70 -and $unclassified.Count -eq 0 -and $leadClassOk -and $stateMismatches.Count -eq 0 -and $noFocusDropOk -and $ctxDisabled -and $promoteRefused -and $featureDisablePreserved) {
+        # Verify feature setters cannot re-enable Lead-only controls for non-Lead, and feature locks survive identity round-trips.
+        $origDiskNewerForH27 = $script:DiskScriptIsNewer
+        $origNewerSinceForH27 = $script:NewerScriptSinceUtc
+        $origNewerWriteForH27 = $script:NewerScriptWriteTime
+        $origKickoffIdxForH27 = $cbKickoffTarget.SelectedIndex
+        $origSeat1IdxForH27 = $cbSeat1Client.SelectedIndex
+        $origClientsPathForH27 = $script:ClientsConfigPath
+        $humanFeatureSetterOk = $false
+        $relaunchLockOk = $false
+        $codexTargetLockOk = $false
+        try {
+            $script:ClientsConfigPath = Join-Path $hum18Dir "clients-h27.json"
+            # Current identity is human here. Feature branches must keep Lead-only controls disabled.
+            $script:DiskScriptIsNewer = $false
+            $script:NewerScriptSinceUtc = $null
+            Sync-CodexNewChatState -seat1 'Cursor' -seat2 'Antigravity' -target 'Both'
+            $humanFeatureSetterOk = (-not $chkNewChatKickoff.IsEnabled) -and (-not (Test-RelaunchButtonAllowed))
+
+            # Lead + active AI script write lock: Apply must keep btnRelaunch disabled, including across an identity round-trip.
+            Apply-ClientIdentityUiState -Identity $leadIdentityObj
+            $script:DiskScriptIsNewer = $true
+            $script:NewerScriptSinceUtc = [DateTime]::UtcNow
+            Apply-ClientIdentityUiState -Identity $leadIdentityObj
+            $leadLocked = -not $btnRelaunch.IsEnabled
+            Apply-ClientIdentityUiState -Identity $humanIdentityObj
+            Apply-ClientIdentityUiState -Identity $leadIdentityObj
+            $roundTripLocked = -not $btnRelaunch.IsEnabled
+            $script:DiskScriptIsNewer = $false
+            $script:NewerScriptSinceUtc = $null
+            Apply-ClientIdentityUiState -Identity $leadIdentityObj
+            $relaunchLockOk = $leadLocked -and $roundTripLocked -and $btnRelaunch.IsEnabled
+
+            # Lead + Codex kickoff target: Apply must keep chkNewChatKickoff disabled, including after an identity round-trip.
+            $codexIdxForH27 = $cbSeat1Client.Items.IndexOf('Codex')
+            if ($codexIdxForH27 -ge 0) {
+                $cbKickoffTarget.SelectedIndex = 0
+                $cbSeat1Client.SelectedIndex = $codexIdxForH27
+                Apply-ClientIdentityUiState -Identity $leadIdentityObj
+                $codexLeadDisabled = -not $chkNewChatKickoff.IsEnabled
+                Apply-ClientIdentityUiState -Identity $humanIdentityObj
+                Apply-ClientIdentityUiState -Identity $leadIdentityObj
+                $codexTargetLockOk = $codexLeadDisabled -and (-not $chkNewChatKickoff.IsEnabled)
+            }
+        } finally {
+            $script:DiskScriptIsNewer = $origDiskNewerForH27
+            $script:NewerScriptSinceUtc = $origNewerSinceForH27
+            $script:NewerScriptWriteTime = $origNewerWriteForH27
+            $cbKickoffTarget.SelectedIndex = $origKickoffIdxForH27
+            $cbSeat1Client.SelectedIndex = $origSeat1IdxForH27
+            Apply-ClientIdentityUiState -Identity $leadIdentityObj
+            $script:ClientsConfigPath = $origClientsPathForH27
+        }
+        if ($invNames.Count -ge 70 -and $unclassified.Count -eq 0 -and $leadClassOk -and $stateMismatches.Count -eq 0 -and $noFocusDropOk -and $ctxDisabled -and $promoteRefused -and $humanFeatureSetterOk -and $relaunchLockOk -and $codexTargetLockOk) {
             Add-Pass "HUM27_CONTROL_INVENTORY_ALLOWLIST"
         } else {
-            Add-Fail "HUM27_CONTROL_INVENTORY_ALLOWLIST inv=$($invNames.Count) unclass=$($unclassified -join ',') leadClass=$leadClassOk mis=$($stateMismatches -join ';') toggles=$($script:Hum27ToggleCount) ctxDisabled=$ctxDisabled promoteRefused=$promoteRefused featPreserved=$featureDisablePreserved"
+            Add-Fail "HUM27_CONTROL_INVENTORY_ALLOWLIST inv=$($invNames.Count) unclass=$($unclassified -join ',') leadClass=$leadClassOk mis=$($stateMismatches -join ';') toggles=$($script:Hum27ToggleCount) ctxDisabled=$ctxDisabled promoteRefused=$promoteRefused humanFeature=$humanFeatureSetterOk relaunchLock=$relaunchLockOk codexLock=$codexTargetLockOk"
         }
 
         # HUM28: Join-request per-client supersede/dedupe, pending cap, bounded history, and transition-only Lead toast.
