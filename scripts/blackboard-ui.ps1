@@ -45,7 +45,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
 [System.Reflection.Assembly]::LoadWithPartialName("System.Windows.Forms") | Out-Null
 
 $script:HeadlessTest = [bool]$HeadlessTest
-$script:AppVersion = "v1.6.25"
+$script:AppVersion = "v1.6.26"
 $script:ShipBranch = "main"
 $script:SuppressConfigSave = $false
 $script:EnabledPhases = @("pitch","discuss","plan","implement","review","test","debrief")
