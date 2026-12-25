@@ -2016,8 +2016,22 @@ function Save-ClientConfiguration {
         $cfg.autoStep = $autoStepVal
         $autoSwitchVal = if ($chkAutoSwitchSeat) { [bool]$chkAutoSwitchSeat.IsChecked } elseif ($null -ne $cfg.autoSwitchSeat) { [bool]$cfg.autoSwitchSeat } else { $false }
         $cfg.autoSwitchSeat = $autoSwitchVal
-        if ($cbCursorRole -and -not [string]::IsNullOrWhiteSpace([string]$cbCursorRole.Text)) { $cfg.role1 = [string]$cbCursorRole.Text }
-        if ($cbGeminiRole -and -not [string]::IsNullOrWhiteSpace([string]$cbGeminiRole.Text)) { $cfg.role2 = [string]$cbGeminiRole.Text }
+        $getComboVal = {
+            param($cb)
+            if (-not $cb) { return "" }
+            if ($cb.SelectedItem) {
+                $item = $cb.SelectedItem
+                if ($item -is [System.Windows.Controls.ComboBoxItem] -and $null -ne $item.Content) {
+                    return [string]$item.Content
+                }
+                return [string]$item
+            }
+            return [string]$cb.Text
+        }
+        $r1Now = & $getComboVal $cbCursorRole
+        $r2Now = & $getComboVal $cbGeminiRole
+        if (-not [string]::IsNullOrWhiteSpace($r1Now)) { $cfg.role1 = $r1Now }
+        if (-not [string]::IsNullOrWhiteSpace($r2Now)) { $cfg.role2 = $r2Now }
         if ($cbHumanCount -and $cbHumanCount.SelectedItem) {
             $hc = 1
             if ([int]::TryParse([string]$cbHumanCount.SelectedItem.Content, [ref]$hc) -and $hc -ge 1 -and $hc -le 4) {
@@ -4867,7 +4881,8 @@ function Mark-FormDirty {
 }
 
 $cbCursorRole.add_SelectionChanged({
-    if (Test-RoleNone $cbCursorRole.Text) {
+    $newR1 = if ($cbCursorRole.SelectedItem -and $cbCursorRole.SelectedItem.Content) { [string]$cbCursorRole.SelectedItem.Content } else { [string]$cbCursorRole.Text }
+    if (Test-RoleNone $newR1) {
         if ($chkSignCursor) { $chkSignCursor.IsChecked = $false }
         if ($chkGateSeat1) { $chkGateSeat1.IsChecked = $false }
     }
@@ -4876,7 +4891,8 @@ $cbCursorRole.add_SelectionChanged({
     Mark-FormDirty
 })
 $cbGeminiRole.add_SelectionChanged({
-    if (Test-RoleNone $cbGeminiRole.Text) {
+    $newR2 = if ($cbGeminiRole.SelectedItem -and $cbGeminiRole.SelectedItem.Content) { [string]$cbGeminiRole.SelectedItem.Content } else { [string]$cbGeminiRole.Text }
+    if (Test-RoleNone $newR2) {
         if ($chkSignGemini) { $chkSignGemini.IsChecked = $false }
         if ($chkGateSeat2) { $chkGateSeat2.IsChecked = $false }
     }
@@ -8735,8 +8751,20 @@ function Load-BlackboardIntoUI {
                 $s1Esc = [regex]::Escape($s1)
                 $s2Esc = [regex]::Escape($s2)
 
+                $preferSavedRoles = [bool]$script:PreferSavedRolesOnStartup
+                if ($preferSavedRoles) { $script:PreferSavedRolesOnStartup = $false }
+
                 $r1Set = $false
-                if ($raw -match ('(?m)\|\s*\*\*(?:' + $s1Esc + '|Cursor|Agent\s*1|AI\s*1)\*\*\s*\|\s*`([^`]+)`')) {
+                if ($preferSavedRoles -and $script:ClientConfig -and $script:ClientConfig.PSObject.Properties['role1'] -and $script:ClientConfig.role1) {
+                    for ($i = 0; $i -lt $cbCursorRole.Items.Count; $i++) {
+                        if ($cbCursorRole.Items[$i].Content -eq [string]$script:ClientConfig.role1) {
+                            $cbCursorRole.SelectedIndex = $i
+                            $r1Set = $true
+                            break
+                        }
+                    }
+                }
+                if (-not $r1Set -and $raw -match ('(?m)\|\s*\*\*(?:' + $s1Esc + '|Cursor|Agent\s*1|AI\s*1)\*\*\s*\|\s*`([^`]+)`')) {
                     $r = $matches[1].Trim()
                     for ($i = 0; $i -lt $cbCursorRole.Items.Count; $i++) {
                         if ($cbCursorRole.Items[$i].Content -eq $r) {
@@ -8756,7 +8784,16 @@ function Load-BlackboardIntoUI {
                 }
                 
                 $r2Set = $false
-                if ($raw -match ('(?m)\|\s*\*\*(?:' + $s2Esc + '|Gemini(?:\s+\(Antigravity\))?|Agent\s*2|AI\s*2)\*\*\s*\|\s*`([^`]+)`')) {
+                if ($preferSavedRoles -and $script:ClientConfig -and $script:ClientConfig.PSObject.Properties['role2'] -and $script:ClientConfig.role2) {
+                    for ($i = 0; $i -lt $cbGeminiRole.Items.Count; $i++) {
+                        if ($cbGeminiRole.Items[$i].Content -eq [string]$script:ClientConfig.role2) {
+                            $cbGeminiRole.SelectedIndex = $i
+                            $r2Set = $true
+                            break
+                        }
+                    }
+                }
+                if (-not $r2Set -and $raw -match ('(?m)\|\s*\*\*(?:' + $s2Esc + '|Gemini(?:\s+\(Antigravity\))?|Agent\s*2|AI\s*2)\*\*\s*\|\s*`([^`]+)`')) {
                     $r = $matches[1].Trim()
                     for ($i = 0; $i -lt $cbGeminiRole.Items.Count; $i++) {
                         if ($cbGeminiRole.Items[$i].Content -eq $r) {
@@ -8956,6 +8993,7 @@ function Ensure-RepoBlackboardFile {
     return $bb
 }
 
+$script:PreferSavedRolesOnStartup = (-not $HeadlessTest)
 if ($script:LaunchRepoRoot) {
     $launchBoard = Ensure-RepoBlackboardFile -repo $script:LaunchRepoRoot
     if (Test-Path -LiteralPath $launchBoard) {
