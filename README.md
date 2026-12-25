@@ -11,6 +11,8 @@
 >
 > 🧪 **Testing Notice**: Currently, this workflow and controller have **only been tested with Cursor and Gemini (Antigravity)**. While other coding agents may work with the blackboard protocol, they have not yet been validated.
 
+> 🚀 **New here?** Follow **[ONBOARDING.md](ONBOARDING.md)** for the complete install, AI-client connection, first-run identity, and verification walkthrough for both humans and AI clients.
+
 ---
 
 ![AI Collab Controller - Active Dual-Session Cockpit](docs/images/controller-main-window.png)
@@ -56,6 +58,12 @@ For complete specification details, see [docs/PROTOCOL.md](docs/PROTOCOL.md).
 ### 1. Install once
 Clone this repository once, for example to `$HOME\agent-collab-controller`. Do not copy `scripts/` into each project. The controller points at an external working tree.
 
+The full first-run walkthrough, including the PowerShell fallback, target ignore rules, and local identity setup, is in **[ONBOARDING.md](ONBOARDING.md)**.
+
+```powershell
+git clone https://github.com/sayne-net/agent-collab-controller.git "$HOME\agent-collab-controller"
+```
+
 Each target repo should ignore the live board:
 
 ```gitignore
@@ -64,7 +72,7 @@ Each target repo should ignore the live board:
 
 ### 2. Launch against a target repo
 ```powershell
-pwsh $HOME\agent-collab-controller\scripts\blackboard-ui.ps1 -TargetRepo C:\path\to\your-project
+pwsh -STA -NoProfile -ExecutionPolicy Bypass -File "$HOME\agent-collab-controller\scripts\blackboard-ui.ps1" -TargetRepo "C:\path\to\your-project"
 ```
 
 The last opened repo is saved in `$HOME\.blackboard\config.json`. The next launch without `-TargetRepo` restores that repo when it is not the controller checkout.
@@ -72,8 +80,10 @@ The last opened repo is saved in `$HOME\.blackboard\config.json`. The next launc
 Optional desktop shortcut for a fixed target:
 
 ```powershell
-pwsh $HOME\agent-collab-controller\scripts\install-desktop-shortcut.ps1 -TargetRepo C:\path\to\your-project
+pwsh -STA -NoProfile -ExecutionPolicy Bypass -File "$HOME\agent-collab-controller\scripts\install-desktop-shortcut.ps1" -TargetRepo "C:\path\to\your-project"
 ```
+
+`scripts\blackboard-ui.bat` is a double-click fallback for an already configured/default board. It does not forward `-TargetRepo`; see **[ONBOARDING.md](ONBOARDING.md)** for the Windows PowerShell fallback command.
 
 ### 3. Start a Session
 1. **Enter Objective**: Describe what you want accomplished in the **Current Objective & Prompt** box.
@@ -109,6 +119,8 @@ The controller is **zero-overhead and zero-daemon**: agents do not need backgrou
 
 ### Option A: Automatic Grounding via Project Rules & Skills (Recommended)
 Place the included agent instruction files in your repository so your agents automatically follow the protocol:
+
+See **[ONBOARDING.md](ONBOARDING.md#4-connect-an-ai-client)** for the full human and AI-client setup path.
 
 1. **For Cursor**:
    - Copy `.cursor/rules/agent-collab.mdc` to `.cursor/rules/` in your project. Cursor will automatically adhere to the dual-session protocol whenever `.ai/blackboard.md` exists.
