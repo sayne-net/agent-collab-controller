@@ -1249,17 +1249,30 @@ if (-not ([System.Management.Automation.PSTypeName]"WinHelper").Type) {
 
                 <!-- Completion Sign-offs -->
                 <StackPanel Grid.Column="3" Margin="6,0,6,0">
-                    <TextBlock Text="Project Sign-off" FontWeight="Bold" FontSize="11" Foreground="#F9E2AF" Margin="0,0,0,4"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-                        <CheckBox Name="chkSignHuman" Content="Human" Margin="0,0,8,0" ToolTip="Human stays required for Close Project"/>
-                        <CheckBox Name="chkSignHuman2" Content="H2" Visibility="Collapsed" Margin="0,0,6,0" ToolTip="Human 2 Co-Reviewer sign-off (shown when Human 2 is on the board)"/>
-                        <CheckBox Name="chkSignCursor" Content="AI 1" Margin="0,0,4,0"/>
-                        <CheckBox Name="chkGateSeat1" Content="Gate" IsChecked="True" Margin="0,0,8,0" ToolTip="Seat 1 counts toward sign-off"/>
-                        <CheckBox Name="chkSignGemini" Content="AI 2" Margin="0,0,4,0"/>
-                        <CheckBox Name="chkGateSeat2" Content="Gate" IsChecked="True" Margin="0,0,6,0" ToolTip="Seat 2 counts toward sign-off"/>
-                        <Button Name="btnHuman2" Content="👥 H2" Background="#313244" Foreground="#CBA6F7" Padding="5,1" FontSize="10" ToolTip="Human 2 Co-Reviewer: join, edit notes, sign off, or pause/stop"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                        <TextBlock Text="Project Sign-off" FontWeight="Bold" FontSize="11" Foreground="#F9E2AF" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <TextBlock Text="Humans:" FontSize="10" Foreground="#BAC2DE" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                        <ComboBox Name="cbHumanCount" Width="42" SelectedIndex="0" FontSize="10" Padding="4,0" ToolTip="Total human participants (including Human Lead). Shows one button per extra human.">
+                            <ComboBoxItem Content="1"/>
+                            <ComboBoxItem Content="2"/>
+                            <ComboBoxItem Content="3"/>
+                            <ComboBoxItem Content="4"/>
+                        </ComboBox>
                     </StackPanel>
-                    <TextBlock Name="txtGitStatusSummary" Text="Git: clean" FontSize="10" Foreground="#A6ADC8" Margin="0,3,0,0" ToolTip="Read-only git status for active repository"/>
+                    <WrapPanel Orientation="Horizontal" Margin="0,2,0,0">
+                        <CheckBox Name="chkSignHuman" Content="Human" Margin="0,0,6,2" ToolTip="Human stays required for Close Project"/>
+                        <CheckBox Name="chkSignHuman2" Content="H2" Visibility="Collapsed" Margin="0,0,3,2" ToolTip="Human 2 Co-Reviewer sign-off"/>
+                        <Button Name="btnHuman2" Content="👥 H2" Visibility="Collapsed" Background="#313244" Foreground="#CBA6F7" Padding="4,0" FontSize="10" Margin="0,0,6,2" ToolTip="Human 2 Co-Reviewer: join, edit notes, rename, sign off, remove, or pause/stop"/>
+                        <CheckBox Name="chkSignHuman3" Content="H3" Visibility="Collapsed" Margin="0,0,3,2" ToolTip="Human 3 Co-Reviewer sign-off"/>
+                        <Button Name="btnHuman3" Content="👥 H3" Visibility="Collapsed" Background="#313244" Foreground="#CBA6F7" Padding="4,0" FontSize="10" Margin="0,0,6,2" ToolTip="Human 3 Co-Reviewer: join, edit notes, rename, sign off, remove, or pause/stop"/>
+                        <CheckBox Name="chkSignHuman4" Content="H4" Visibility="Collapsed" Margin="0,0,3,2" ToolTip="Human 4 Co-Reviewer sign-off"/>
+                        <Button Name="btnHuman4" Content="👥 H4" Visibility="Collapsed" Background="#313244" Foreground="#CBA6F7" Padding="4,0" FontSize="10" Margin="0,0,6,2" ToolTip="Human 4 Co-Reviewer: join, edit notes, rename, sign off, remove, or pause/stop"/>
+                        <CheckBox Name="chkSignCursor" Content="AI 1" Margin="0,0,4,2"/>
+                        <CheckBox Name="chkGateSeat1" Content="Gate" IsChecked="True" Margin="0,0,6,2" ToolTip="Seat 1 counts toward sign-off"/>
+                        <CheckBox Name="chkSignGemini" Content="AI 2" Margin="0,0,4,2"/>
+                        <CheckBox Name="chkGateSeat2" Content="Gate" IsChecked="True" Margin="0,0,4,2" ToolTip="Seat 2 counts toward sign-off"/>
+                    </WrapPanel>
+                    <TextBlock Name="txtGitStatusSummary" Text="Git: clean" FontSize="10" Foreground="#A6ADC8" Margin="0,2,0,0" ToolTip="Read-only git status for active repository"/>
                 </StackPanel>
 
                 <!-- GitHub Issue Tracker -->
@@ -1694,9 +1707,14 @@ $rbStop                = $window.FindName("rbStop")
 $cbPhase               = $window.FindName("cbPhase")
 $cbCursorRole          = $window.FindName("cbCursorRole")
 $cbGeminiRole          = $window.FindName("cbGeminiRole")
+$cbHumanCount          = $window.FindName("cbHumanCount")
 $chkSignHuman          = $window.FindName("chkSignHuman")
 $chkSignHuman2         = $window.FindName("chkSignHuman2")
 $btnHuman2             = $window.FindName("btnHuman2")
+$chkSignHuman3         = $window.FindName("chkSignHuman3")
+$btnHuman3             = $window.FindName("btnHuman3")
+$chkSignHuman4         = $window.FindName("chkSignHuman4")
+$btnHuman4             = $window.FindName("btnHuman4")
 $chkSignCursor         = $window.FindName("chkSignCursor")
 $chkSignGemini         = $window.FindName("chkSignGemini")
 $cbAutoStepMode        = $window.FindName("cbAutoStepMode")
@@ -1803,6 +1821,9 @@ function Get-ClientConfiguration {
             if (-not $obj.PSObject.Properties['audioCue']) { $obj | Add-Member -NotePropertyName "audioCue" -NotePropertyValue $false -Force }
             if (-not $obj.PSObject.Properties['autoStep']) { $obj | Add-Member -NotePropertyName "autoStep" -NotePropertyValue "Off" -Force }
             if (-not $obj.PSObject.Properties['autoSwitchSeat']) { $obj | Add-Member -NotePropertyName "autoSwitchSeat" -NotePropertyValue $false -Force }
+            if (-not $obj.PSObject.Properties['role1']) { $obj | Add-Member -NotePropertyName "role1" -NotePropertyValue "" -Force }
+            if (-not $obj.PSObject.Properties['role2']) { $obj | Add-Member -NotePropertyName "role2" -NotePropertyValue "" -Force }
+            if (-not $obj.PSObject.Properties['humanCount']) { $obj | Add-Member -NotePropertyName "humanCount" -NotePropertyValue 1 -Force }
             if ($obj.profiles) {
                 if (-not $obj.profiles.PSObject.Properties['None']) {
                     $obj.profiles | Add-Member -NotePropertyName "None" -NotePropertyValue ([PSCustomObject]@{ process = ""; description = "Empty seat. Left out of kickoff and the sign-off gate." }) -Force
@@ -1970,6 +1991,9 @@ function Save-ClientConfiguration {
             "audioCue"       = $false
             "autoStep"       = "Off"
             "autoSwitchSeat" = $false
+            "role1"          = ""
+            "role2"          = ""
+            "humanCount"     = 1
             "recentBoards"   = @()
             "boardSeats"     = [PSCustomObject]@{}
         }
@@ -1990,6 +2014,14 @@ function Save-ClientConfiguration {
         $cfg.autoStep = $autoStepVal
         $autoSwitchVal = if ($chkAutoSwitchSeat) { [bool]$chkAutoSwitchSeat.IsChecked } elseif ($null -ne $cfg.autoSwitchSeat) { [bool]$cfg.autoSwitchSeat } else { $false }
         $cfg.autoSwitchSeat = $autoSwitchVal
+        if ($cbCursorRole -and -not [string]::IsNullOrWhiteSpace([string]$cbCursorRole.Text)) { $cfg.role1 = [string]$cbCursorRole.Text }
+        if ($cbGeminiRole -and -not [string]::IsNullOrWhiteSpace([string]$cbGeminiRole.Text)) { $cfg.role2 = [string]$cbGeminiRole.Text }
+        if ($cbHumanCount -and $cbHumanCount.SelectedItem) {
+            $hc = 1
+            if ([int]::TryParse([string]$cbHumanCount.SelectedItem.Content, [ref]$hc) -and $hc -ge 1 -and $hc -le 4) {
+                $cfg.humanCount = $hc
+            }
+        }
 
         if ($script:BlackboardPath) {
             $resolvedPath = if ($script:BlackboardPath.StartsWith("\\") -or $script:BlackboardPath.StartsWith("//")) {
@@ -2114,6 +2146,9 @@ function Save-ClientConfiguration {
             audioCue       = $audioCueVal
             autoStep       = $autoStepVal
             autoSwitchSeat = $autoSwitchVal
+            role1          = [string]$cfg.role1
+            role2          = [string]$cfg.role2
+            humanCount     = [int]$cfg.humanCount
             profiles       = $cfg.profiles
         }
         $dir = Split-Path $script:ClientsConfigPath -Parent
@@ -4417,7 +4452,9 @@ function Test-RequiredSignoffsMet {
         $Mode = Get-AutoStepMode
     }
     if ($chkSignHuman -and -not $chkSignHuman.IsChecked) { return $false }
-    if ($chkSignHuman2 -and $chkSignHuman2.Visibility -eq [System.Windows.Visibility]::Visible -and -not $chkSignHuman2.IsChecked) { return $false }
+    foreach ($cbH in @($chkSignHuman2, $chkSignHuman3, $chkSignHuman4)) {
+        if ($cbH -and $cbH.Visibility -eq [System.Windows.Visibility]::Visible -and -not $cbH.IsChecked) { return $false }
+    }
 
     $seat1 = Get-Seat1Client
     $seat2 = Get-Seat2Client
@@ -4833,6 +4870,7 @@ $cbCursorRole.add_SelectionChanged({
         if ($chkGateSeat1) { $chkGateSeat1.IsChecked = $false }
     }
     Check-Safety
+    if (-not $script:SuppressFormDirty) { Save-ClientConfiguration }
     Mark-FormDirty
 })
 $cbGeminiRole.add_SelectionChanged({
@@ -4841,6 +4879,7 @@ $cbGeminiRole.add_SelectionChanged({
         if ($chkGateSeat2) { $chkGateSeat2.IsChecked = $false }
     }
     Check-Safety
+    if (-not $script:SuppressFormDirty) { Save-ClientConfiguration }
     Mark-FormDirty
 })
 function Clear-SignoffBoxesForPhaseChange {
@@ -4918,23 +4957,75 @@ $armExplicitLeadResume = {
         $script:ExplicitLeadResumeSnapshot = ""
     }
 }
+function Save-FlowControlImmediate {
+    param(
+        [string]$BoardPath = $script:BlackboardPath,
+        [string]$RequestedFlow = ""
+    )
+    if ([string]::IsNullOrWhiteSpace($RequestedFlow)) { $RequestedFlow = Get-FlowControlString }
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) { return $false }
+    if (-not (Lock-BoardLease -BoardPath $BoardPath -Seat 'flow-control')) {
+        if ($txtStatus) { $txtStatus.Text = "Flow Control update pending: board lease busy." }
+        return $false
+    }
+    try {
+        $raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
+        if ($raw -notmatch '>\s*\*\*Flow Control\*\*:\s*`[^`]+`') { return $false }
+        $updated = [regex]::Replace($raw, '(>\s*\*\*Flow Control\*\*:\s*`)[^`]+(`)', "`${1}$RequestedFlow`${2}", 1)
+        if ($updated -ne $raw) {
+            Write-TextAtomic -Path $BoardPath -Content $updated
+        }
+        $script:LastObservedDiskFlow = $RequestedFlow
+        $script:LastReadBlackboardText = $updated
+        $script:ExplicitLeadResumeForStop = ""
+        $script:ExplicitLeadResumeSnapshot = ""
+        if ($RequestedFlow -match 'STOP|PAUSE') {
+            $script:ObservedDiskStopFlow = $RequestedFlow
+            $script:ObservedDiskStopSnapshot = $updated
+        } else {
+            $script:ObservedDiskStopFlow = ""
+            $script:ObservedDiskStopSnapshot = ""
+        }
+        if ($txtStatus) { $txtStatus.Text = "Flow Control synced: $RequestedFlow" }
+        return $true
+    } catch {
+        if ($txtStatus) { $txtStatus.Text = "Flow Control sync failed: $($_.Exception.Message)" }
+        return $false
+    } finally {
+        Unlock-BoardLease -BoardPath $BoardPath
+    }
+}
+
 $rbGo.add_Checked({
     & $armExplicitLeadResume
     Update-UiActiveTurn; Mark-FormDirty
 })
 $rbGo.add_Click({
-    # Fires even when GO is already selected, allowing Lead to confirm resuming a newly observed disk STOP/PAUSE.
+    # Fires only on real user click (even when GO is already selected): immediately sync GO to disk.
     & $armExplicitLeadResume
+    if (-not $script:SuppressFormDirty -and -not $script:HeadlessTest) {
+        [void](Save-FlowControlImmediate -RequestedFlow (Get-FlowControlString))
+    }
 })
 $rbPause.add_Checked({
     $script:ExplicitLeadResumeForStop = ""
     $script:ExplicitLeadResumeSnapshot = ""
     Update-UiActiveTurn; Mark-FormDirty
 })
+$rbPause.add_Click({
+    if (-not $script:SuppressFormDirty -and -not $script:HeadlessTest) {
+        [void](Save-FlowControlImmediate -RequestedFlow (Get-FlowControlString))
+    }
+})
 $rbStop.add_Checked({
     $script:ExplicitLeadResumeForStop = ""
     $script:ExplicitLeadResumeSnapshot = ""
     Update-UiActiveTurn; Mark-FormDirty
+})
+$rbStop.add_Click({
+    if (-not $script:SuppressFormDirty -and -not $script:HeadlessTest) {
+        [void](Save-FlowControlImmediate -RequestedFlow (Get-FlowControlString))
+    }
 })
 $chkSignHuman.add_Checked({
     if ($script:PhaseAdvanceGateLatched -and $script:PhaseAdvanceUncheckObserved) {
@@ -6202,6 +6293,91 @@ function Save-Human2ParticipantUpdate {
     }
 }
 
+function Get-SelectedHumanCount {
+    if (-not $cbHumanCount -or -not $cbHumanCount.SelectedItem) { return 1 }
+    $n = 1
+    if ([int]::TryParse([string]$cbHumanCount.SelectedItem.Content, [ref]$n)) {
+        if ($n -lt 1) { return 1 }
+        if ($n -gt 4) { return 4 }
+        return $n
+    }
+    return 1
+}
+
+function Set-SelectedHumanCount {
+    param([int]$Count)
+    if (-not $cbHumanCount) { return }
+    $c = [Math]::Max(1, [Math]::Min(4, $Count))
+    $prev = $script:SuppressFormDirty
+    $script:SuppressFormDirty = $true
+    try {
+        for ($i = 0; $i -lt $cbHumanCount.Items.Count; $i++) {
+            if ([string]$cbHumanCount.Items[$i].Content -eq [string]$c) {
+                $cbHumanCount.SelectedIndex = $i
+                break
+            }
+        }
+    } finally {
+        $script:SuppressFormDirty = $prev
+    }
+}
+
+function Get-HumanControlSlot {
+    param([int]$Slot)
+    switch ($Slot) {
+        2 { return @{ CheckBox = $chkSignHuman2; Button = $btnHuman2; Id = "human-2"; DefaultName = "Human 2" } }
+        3 { return @{ CheckBox = $chkSignHuman3; Button = $btnHuman3; Id = "human-3"; DefaultName = "Human 3" } }
+        4 { return @{ CheckBox = $chkSignHuman4; Button = $btnHuman4; Id = "human-4"; DefaultName = "Human 4" } }
+        default { return $null }
+    }
+}
+
+function Update-HumanSlotVisibility {
+    param([int]$Count = 0)
+    if ($Count -lt 1) { $Count = Get-SelectedHumanCount }
+    foreach ($slot in 2..4) {
+        $ctl = Get-HumanControlSlot -Slot $slot
+        if (-not $ctl) { continue }
+        # Buttons follow the selected human count so extra humans can join.
+        # Sign-off checkboxes are shown/gated only when that participant actually exists on the board.
+        $btnVis = if ($Count -ge $slot) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        if ($ctl.Button) { $ctl.Button.Visibility = $btnVis }
+    }
+}
+
+function Remove-HumanParticipant {
+    param(
+        [string]$BoardPath,
+        [string]$ParticipantId
+    )
+    if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board' }
+    }
+    if (-not (Lock-BoardLease -BoardPath $BoardPath -Seat "remove-$ParticipantId")) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy' }
+    }
+    try {
+        $raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
+        $idEsc = [regex]::Escape($ParticipantId)
+        $removedName = ""
+        $idRowPat = "(?m)^\|\s*\*\*([^*]+?)\*\*\s*\|[^\r\n]*<!--\s*id:$idEsc\s*-->[^\r\n]*\r?\n?"
+        if ($raw -match $idRowPat) {
+            $removedName = $Matches[1].Trim()
+            $raw = ([regex]$idRowPat).Replace($raw, "", 1)
+        }
+        if ($removedName) {
+            $headEsc = [regex]::Escape("### $removedName")
+            $raw = ([regex]"(?ms)\r?\n?$headEsc[ \t]*\r?\n.*?(?=\r?\n###\s|\z)").Replace($raw, "", 1)
+        }
+        Write-TextAtomic -Path $BoardPath -Content $raw
+        return [PSCustomObject]@{ Ok = $true; Reason = 'ok'; RemovedName = $removedName }
+    } catch {
+        return [PSCustomObject]@{ Ok = $false; Reason = $_.Exception.Message }
+    } finally {
+        Unlock-BoardLease -BoardPath $BoardPath
+    }
+}
+
 function Sync-Human2UiFromRaw {
     param([string]$Raw)
     if ($Raw -match '>\s*\*\*Flow Control\*\*:\s*`([^`]+)`') {
@@ -6234,34 +6410,52 @@ function Sync-Human2UiFromRaw {
             }
         }
     }
-    if (-not $chkSignHuman2) { return }
-    $h2 = @(Get-BoardParticipants -Raw $Raw | Where-Object { $_.kind -eq 'human' }) | Select-Object -First 1
+    $extraHumans = @(Get-BoardParticipants -Raw $Raw | Where-Object { $_.kind -eq 'human' })
+    $maxSlot = Get-SelectedHumanCount
+    foreach ($eh in $extraHumans) {
+        if ($eh.id -match '^human-(\d+)$') {
+            $sn = [int]$Matches[1]
+            if ($sn -gt $maxSlot -and $sn -le 4) { $maxSlot = $sn }
+        }
+    }
+    if ($maxSlot -gt (Get-SelectedHumanCount)) {
+        Set-SelectedHumanCount -Count $maxSlot
+    }
     $prevSup = $script:SuppressFormDirty
     $script:SuppressFormDirty = $true
     try {
-        if ($h2) {
-            $chkSignHuman2.Visibility = [System.Windows.Visibility]::Visible
-            $chkSignHuman2.Content = $h2.name
-            $chkSignHuman2.IsChecked = [bool]$h2.signedOff
-        } else {
-            $chkSignHuman2.Visibility = [System.Windows.Visibility]::Collapsed
-            $chkSignHuman2.Content = "H2"
-            $chkSignHuman2.IsChecked = $false
+        foreach ($slot in 2..4) {
+            $ctl = Get-HumanControlSlot -Slot $slot
+            if (-not $ctl -or -not $ctl.CheckBox) { continue }
+            $hMatch = @($extraHumans | Where-Object { $_.id -eq $ctl.Id }) | Select-Object -First 1
+            if ($hMatch) {
+                $ctl.CheckBox.Visibility = [System.Windows.Visibility]::Visible
+                $ctl.CheckBox.Content = $hMatch.name
+                $ctl.CheckBox.IsChecked = [bool]$hMatch.signedOff
+            } else {
+                $ctl.CheckBox.Visibility = [System.Windows.Visibility]::Collapsed
+                $ctl.CheckBox.Content = "H$slot"
+                $ctl.CheckBox.IsChecked = $false
+            }
         }
+        Update-HumanSlotVisibility -Count $maxSlot
     } finally {
         $script:SuppressFormDirty = $prevSup
     }
 }
 
 function Show-Human2Window {
+    param([int]$Slot = 2)
     if ([string]::IsNullOrWhiteSpace($script:BlackboardPath) -or -not (Test-Path -LiteralPath $script:BlackboardPath)) {
-        if ($txtStatus) { $txtStatus.Text = "Human 2: open a blackboard file first." }
+        if ($txtStatus) { $txtStatus.Text = "Human ${Slot}: open a blackboard file first." }
         return
     }
+    $ctlInfo = Get-HumanControlSlot -Slot $Slot
+    $defId = if ($ctlInfo) { $ctlInfo.Id } else { "human-$Slot" }
+    $fallbackName = if ($ctlInfo) { $ctlInfo.DefaultName } else { "Human $Slot" }
     $raw = [System.IO.File]::ReadAllText($script:BlackboardPath, [System.Text.Encoding]::UTF8)
-    $existing = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.kind -eq 'human' }) | Select-Object -First 1
-    $defName = if ($existing) { $existing.name } else { "Human 2" }
-    $defId = if ($existing) { $existing.id } else { "human-2" }
+    $existing = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.id -eq $defId }) | Select-Object -First 1
+    $defName = if ($existing) { $existing.name } else { $fallbackName }
     $defSigned = if ($existing) { [bool]$existing.signedOff } else { $false }
     $defNotes = ""
     $headEsc = [regex]::Escape("### $defName")
@@ -6269,9 +6463,9 @@ function Show-Human2Window {
         $defNotes = $Matches[1].Trim()
     }
     $dlg = New-Object System.Windows.Window
-    $dlg.Title = "Human 2 Co-Reviewer"
+    $dlg.Title = "$fallbackName Co-Reviewer"
     $dlg.Width = 460
-    $dlg.Height = 360
+    $dlg.Height = 365
     $dlg.WindowStartupLocation = [System.Windows.WindowStartupLocation]::CenterOwner
     $dlg.Owner = $window
     $dlg.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1E1E2E")
@@ -6290,12 +6484,29 @@ function Show-Human2Window {
     $cbFlow.SelectedIndex = 0
     [void]$sp.Children.Add($cbFlow)
     $btnRow = New-Object System.Windows.Controls.StackPanel; $btnRow.Orientation = "Horizontal"; $btnRow.HorizontalAlignment = "Right"
-    $btnSaveH2 = New-Object System.Windows.Controls.Button; $btnSaveH2.Content = "Save Human 2"; $btnSaveH2.Padding = "12,4"; $btnSaveH2.Margin = "0,0,6,0"
+    if ($existing) {
+        $btnRemoveH = New-Object System.Windows.Controls.Button; $btnRemoveH.Content = "Remove"; $btnRemoveH.Padding = "10,4"; $btnRemoveH.Margin = "0,0,10,0"
+        $btnRemoveH.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#F38BA8")
+        $btnRemoveH.add_Click({
+            $rm = Remove-HumanParticipant -BoardPath $script:BlackboardPath -ParticipantId $defId
+            if ($rm.Ok) {
+                $newRaw = [System.IO.File]::ReadAllText($script:BlackboardPath, [System.Text.Encoding]::UTF8)
+                $script:LastReadBlackboardText = $newRaw
+                Sync-Human2UiFromRaw -Raw $newRaw
+                if ($txtStatus) { $txtStatus.Text = "Removed $defName ($defId) from board." }
+                $dlg.Close()
+            } else {
+                [System.Windows.MessageBox]::Show("Could not remove ${defName}: $($rm.Reason)", $fallbackName) | Out-Null
+            }
+        })
+        [void]$btnRow.Children.Add($btnRemoveH)
+    }
+    $btnSaveH2 = New-Object System.Windows.Controls.Button; $btnSaveH2.Content = "Save $fallbackName"; $btnSaveH2.Padding = "12,4"; $btnSaveH2.Margin = "0,0,6,0"
     $btnCancelH2 = New-Object System.Windows.Controls.Button; $btnCancelH2.Content = "Cancel"; $btnCancelH2.Padding = "12,4"
     $btnCancelH2.add_Click({ $dlg.Close() })
     $btnSaveH2.add_Click({
         $nameVal = $tbName.Text.Trim()
-        if (-not $nameVal) { $nameVal = "Human 2" }
+        if (-not $nameVal) { $nameVal = $fallbackName }
         $reqFlow = if ($cbFlow.SelectedIndex -gt 0) { [string]$cbFlow.SelectedItem } else { "" }
         $res = Save-Human2ParticipantUpdate -BoardPath $script:BlackboardPath -ParticipantId $defId -DisplayName $nameVal -Role 'co-reviewer' -Notes $tbNotes.Text -SignedOff ([bool]$cbSign.IsChecked) -RequestedFlow $reqFlow
         if ($res.Ok) {
@@ -6303,11 +6514,11 @@ function Show-Human2Window {
             $script:LastReadBlackboardText = $newRaw
             Sync-Human2UiFromRaw -Raw $newRaw
             if ($txtStatus) {
-                $txtStatus.Text = if ($res.FlowBlocked) { "Saved Human 2 ($nameVal); flow resume blocked (Lead only)." } else { "Saved Human 2 ($nameVal) under lease." }
+                $txtStatus.Text = if ($res.FlowBlocked) { "Saved $fallbackName ($nameVal); flow resume blocked (Lead only)." } else { "Saved $fallbackName ($nameVal) under lease." }
             }
             $dlg.Close()
         } else {
-            [System.Windows.MessageBox]::Show("Could not save Human 2: $($res.Reason)", "Human 2") | Out-Null
+            [System.Windows.MessageBox]::Show("Could not save ${fallbackName}: $($res.Reason)", $fallbackName) | Out-Null
         }
     })
     [void]$btnRow.Children.Add($btnSaveH2)
@@ -6317,9 +6528,18 @@ function Show-Human2Window {
     [void]$dlg.ShowDialog()
 }
 
-if ($btnHuman2) {
-    $btnHuman2.add_Click({ Show-Human2Window })
+if ($cbHumanCount) {
+    $initHc = if ($script:ClientConfig -and $script:ClientConfig.PSObject.Properties['humanCount'] -and [int]$script:ClientConfig.humanCount -ge 1) { [int]$script:ClientConfig.humanCount } else { 1 }
+    Set-SelectedHumanCount -Count $initHc
+    Update-HumanSlotVisibility -Count $initHc
+    $cbHumanCount.add_SelectionChanged({
+        Update-HumanSlotVisibility
+        if (-not $script:SuppressFormDirty) { Save-ClientConfiguration }
+    })
 }
+if ($btnHuman2) { $btnHuman2.add_Click({ Show-Human2Window -Slot 2 }) }
+if ($btnHuman3) { $btnHuman3.add_Click({ Show-Human2Window -Slot 3 }) }
+if ($btnHuman4) { $btnHuman4.add_Click({ Show-Human2Window -Slot 4 }) }
 
 function Invoke-ScopedAlignmentAutoPromote {
     param(
@@ -7000,8 +7220,13 @@ function Save-BlackboardContent {
         $padsOut = @()
         $extras = @(Get-BoardParticipants -Raw $sourceRaw | Where-Object { $_.kind -eq 'human' })
         foreach ($eh in $extras) {
-            $ehSign = if ($chkSignHuman2 -and $chkSignHuman2.Visibility -eq [System.Windows.Visibility]::Visible -and $chkSignHuman2.Content -eq $eh.name) {
-                if ($chkSignHuman2.IsChecked) { "[x]" } else { "[ ]" }
+            $ehSlotBox = $chkSignHuman2
+            if ($eh.id -match '^human-(\d+)$') {
+                $cInfo = Get-HumanControlSlot -Slot ([int]$Matches[1])
+                if ($cInfo -and $cInfo.CheckBox) { $ehSlotBox = $cInfo.CheckBox }
+            }
+            $ehSign = if ($ehSlotBox -and $ehSlotBox.Visibility -eq [System.Windows.Visibility]::Visible -and $ehSlotBox.Content -eq $eh.name) {
+                if ($ehSlotBox.IsChecked) { "[x]" } else { "[ ]" }
             } else {
                 if ($eh.signedOff) { "[x]" } else { "[ ]" }
             }
@@ -8417,20 +8642,40 @@ function Load-BlackboardIntoUI {
                 $s1Esc = [regex]::Escape($s1)
                 $s2Esc = [regex]::Escape($s2)
 
+                $r1Set = $false
                 if ($raw -match ('(?m)\|\s*\*\*(?:' + $s1Esc + '|Cursor|Agent\s*1|AI\s*1)\*\*\s*\|\s*`([^`]+)`')) {
                     $r = $matches[1].Trim()
                     for ($i = 0; $i -lt $cbCursorRole.Items.Count; $i++) {
                         if ($cbCursorRole.Items[$i].Content -eq $r) {
+                            $cbCursorRole.SelectedIndex = $i
+                            $r1Set = $true
+                            break
+                        }
+                    }
+                }
+                if (-not $r1Set -and $script:ClientConfig -and $script:ClientConfig.PSObject.Properties['role1'] -and $script:ClientConfig.role1) {
+                    for ($i = 0; $i -lt $cbCursorRole.Items.Count; $i++) {
+                        if ($cbCursorRole.Items[$i].Content -eq [string]$script:ClientConfig.role1) {
                             $cbCursorRole.SelectedIndex = $i
                             break
                         }
                     }
                 }
                 
+                $r2Set = $false
                 if ($raw -match ('(?m)\|\s*\*\*(?:' + $s2Esc + '|Gemini(?:\s+\(Antigravity\))?|Agent\s*2|AI\s*2)\*\*\s*\|\s*`([^`]+)`')) {
                     $r = $matches[1].Trim()
                     for ($i = 0; $i -lt $cbGeminiRole.Items.Count; $i++) {
                         if ($cbGeminiRole.Items[$i].Content -eq $r) {
+                            $cbGeminiRole.SelectedIndex = $i
+                            $r2Set = $true
+                            break
+                        }
+                    }
+                }
+                if (-not $r2Set -and $script:ClientConfig -and $script:ClientConfig.PSObject.Properties['role2'] -and $script:ClientConfig.role2) {
+                    for ($i = 0; $i -lt $cbGeminiRole.Items.Count; $i++) {
+                        if ($cbGeminiRole.Items[$i].Content -eq [string]$script:ClientConfig.role2) {
                             $cbGeminiRole.SelectedIndex = $i
                             break
                         }
@@ -11147,6 +11392,55 @@ DS-PAD-UNCHANGED
         $script:SuppressFormDirty = $true
         $rbGo.IsChecked = $origFlowGo
         $script:SuppressFormDirty = $false
+    }
+
+    # HUM27_HUMAN_COUNT_AND_ROLE_PERSIST: dropdown 1..4 controls H2-H4 button/checkbox visibility,
+    # Remove-HumanParticipant cleans row & pad, and Save-ClientConfiguration saves role1/role2/humanCount.
+    $origHcCount = Get-SelectedHumanCount
+    $origCfgHc = $script:ClientConfig.humanCount
+    $origCfgR1 = $script:ClientConfig.role1
+    $origCfgR2 = $script:ClientConfig.role2
+    try {
+        Set-SelectedHumanCount -Count 1
+        Update-HumanSlotVisibility -Count 1
+        $soloHidden = ($btnHuman2.Visibility -eq [System.Windows.Visibility]::Collapsed) -and ($btnHuman3.Visibility -eq [System.Windows.Visibility]::Collapsed) -and ($btnHuman4.Visibility -eq [System.Windows.Visibility]::Collapsed)
+
+        Set-SelectedHumanCount -Count 3
+        Update-HumanSlotVisibility -Count 3
+        $threeOk = ($btnHuman2.Visibility -eq [System.Windows.Visibility]::Visible) -and ($btnHuman3.Visibility -eq [System.Windows.Visibility]::Visible) -and ($btnHuman4.Visibility -eq [System.Windows.Visibility]::Collapsed)
+
+        $null = Save-Human2ParticipantUpdate -BoardPath $h27Board -ParticipantId 'human-3' -DisplayName 'Human 3' -Role 'co-reviewer' -Notes 'H3 test note' -SignedOff $false
+        $rmRes = Remove-HumanParticipant -BoardPath $h27Board -ParticipantId 'human-3'
+        $afterRm = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
+        $rmOk = $rmRes.Ok -and ($afterRm -notmatch '<!-- id:human-3 -->') -and ($afterRm -notmatch '### Human 3')
+
+        $origCfgPathTest = $script:ClientsConfigPath
+        $tmpCfgTest = Join-Path $h27Dir "clients.test.json"
+        $script:ClientsConfigPath = $tmpCfgTest
+        try {
+            Save-ClientConfiguration
+            $savedCfg = Get-Content -LiteralPath $tmpCfgTest -Raw -Encoding UTF8 | ConvertFrom-Json
+            $cfgOk = ([int]$savedCfg.humanCount -eq 3) -and ($savedCfg.PSObject.Properties['role1'] -ne $null) -and ($savedCfg.PSObject.Properties['role2'] -ne $null)
+        } finally {
+            $script:ClientsConfigPath = $origCfgPathTest
+        }
+
+        $immOk = Save-FlowControlImmediate -BoardPath $h27Board -RequestedFlow '🟡 PAUSE (Wait for Human)'
+        $afterImm = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
+        $immOk = $immOk -and ($afterImm -match 'PAUSE') -and ($afterImm -match 'SOLO-OBJECTIVE') -and (-not (Test-Path -LiteralPath (Join-Path $h27Dir "lease.json")))
+
+        if ($soloHidden -and $threeOk -and $rmOk -and $cfgOk -and $immOk) {
+            Add-Pass "HUM27_HUMAN_COUNT_AND_ROLE_PERSIST"
+        } else {
+            Add-Fail "HUM27_HUMAN_COUNT_AND_ROLE_PERSIST solo=$soloHidden three=$threeOk rm=$rmOk cfg=$cfgOk imm=$immOk"
+        }
+    } finally {
+        Set-SelectedHumanCount -Count $origHcCount
+        Update-HumanSlotVisibility -Count $origHcCount
+        $script:ClientConfig.humanCount = $origCfgHc
+        $script:ClientConfig.role1 = $origCfgR1
+        $script:ClientConfig.role2 = $origCfgR2
+        Save-ClientConfiguration
     }
 
     # Both pads carrying the same old Turn 1 wording must not re-promote it when
