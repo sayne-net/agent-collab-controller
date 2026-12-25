@@ -6410,12 +6410,13 @@ function Save-Human2ParticipantUpdate {
         [string]$Notes = '',
         [bool]$SignedOff = $false,
         [string]$RequestedFlow = '',
-        [string]$Color = ''
+        [string]$Color = '',
+        [switch]$AlreadyLocked
     )
     if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
         return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board'; FlowBlocked = $false }
     }
-    if (-not (Lock-BoardLease -BoardPath $BoardPath -Seat $DisplayName)) {
+    if (-not $AlreadyLocked -and -not (Lock-BoardLease -BoardPath $BoardPath -Seat $DisplayName)) {
         return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy'; FlowBlocked = $false }
     }
     try {
@@ -6492,7 +6493,7 @@ function Save-Human2ParticipantUpdate {
     } catch {
         return [PSCustomObject]@{ Ok = $false; Reason = $_.Exception.Message; FlowBlocked = $false }
     } finally {
-        Unlock-BoardLease -BoardPath $BoardPath
+        if (-not $AlreadyLocked) { Unlock-BoardLease -BoardPath $BoardPath }
     }
 }
 
@@ -6563,10 +6564,12 @@ function Remove-HumanParticipant {
         $raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
         $idEsc = [regex]::Escape($ParticipantId)
         $removedName = ""
-        $idRowPat = "(?m)^\|\s*\*\*([^*]+?)\*\*\s*\|[^\r\n]*<!--\s*id:$idEsc\s*-->[^\r\n]*\r?\n?"
+        $idRowPat = "(?m)^\|\s*\*\*([^*]+?)\*\*\s*\|[^\r\n]*<!--[^>]*\bid:$idEsc\b[^>]*-->[^\r\n]*\r?\n?"
         if ($raw -match $idRowPat) {
             $removedName = $Matches[1].Trim()
             $raw = ([regex]$idRowPat).Replace($raw, "", 1)
+        } else {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'not_found'; RemovedName = '' }
         }
         if ($removedName) {
             $headEsc = [regex]::Escape("### $removedName")
@@ -6660,17 +6663,24 @@ function Sync-Human2UiFromRaw {
                 $ctl.CheckBox.Content = $hMatch.name
                 $ctl.CheckBox.IsChecked = [bool]$hMatch.signedOff
                 $ctl.CheckBox.Foreground = $hBrush
-                if ($ctl.Button) { $ctl.Button.Foreground = $hBrush }
+                if ($ctl.Button) {
+                    $ctl.Button.Visibility = [System.Windows.Visibility]::Visible
+                    $ctl.Button.Content = "👥 $($hMatch.name)"
+                    $ctl.Button.Foreground = $hBrush
+                }
             } else {
                 $defBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#CBA6F7")
                 $ctl.CheckBox.Visibility = [System.Windows.Visibility]::Collapsed
                 $ctl.CheckBox.Content = "H$slot"
                 $ctl.CheckBox.IsChecked = $false
                 $ctl.CheckBox.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#CDD6F4")
-                if ($ctl.Button) { $ctl.Button.Foreground = $defBrush }
+                if ($ctl.Button) {
+                    $ctl.Button.Visibility = [System.Windows.Visibility]::Collapsed
+                    $ctl.Button.Content = "👥 H$slot"
+                    $ctl.Button.Foreground = $defBrush
+                }
             }
         }
-        Update-HumanSlotVisibility -Count $maxSlot
     } finally {
         $script:SuppressFormDirty = $prevSup
     }
@@ -6999,8 +7009,11 @@ function Apply-ClientIdentityUiState {
     $leadControls = @(
         $txtPrompt, $txtNewObjectiveItem, $btnSubmitObjectiveItem,
         $txtAlignment, $btnPromoteCode, $btnDemoteCode,
+        $txtBugs, $txtIssueNum, $btnNewIssue,
         $txtHumanNotes, $txtNewNoteItem, $btnSubmitNoteItem, $btnPromoteNotes,
         $btnHuman1, $btnCloseProject, $btnApply, $btnReset, $btnApplyPreset, $cbHumanCount,
+        $btnSendKickoffPrompt, $btnCopyKickoffPrompt, $btnCompareNotes,
+        $btnNewBoard, $btnAdoptFolder,
         $rbGo, $cbCursorRole, $cbGeminiRole, $chkGateSeat1, $chkGateSeat2, $cbAutoStepMode,
         $chkSignHuman, $chkSignCursor, $chkSignGemini, $btnJoinRequests
     )
@@ -7077,6 +7090,16 @@ function Get-LocalPendingJoinRequest {
     return ""
 }
 
+function Format-SafeJoinName {
+    param([string]$RawName)
+    if ([string]::IsNullOrWhiteSpace($RawName)) { return "" }
+    $s = $RawName -replace '<!--.*?-->', ''
+    $s = $s -replace '[\r\n|`*<>#\[\]]', ' '
+    $s = ($s -replace '\s+', ' ').Trim()
+    if ($s.Length -gt 32) { $s = $s.Substring(0, 32).Trim() }
+    return $s
+}
+
 function Submit-JoinRequest {
     param(
         [string]$BoardPath = $script:BlackboardPath,
@@ -7086,7 +7109,7 @@ function Submit-JoinRequest {
     if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) {
         return [PSCustomObject]@{ Ok = $false; Reason = 'missing_board'; RequestId = '' }
     }
-    $cleanName = ($DisplayName -replace '[\r\n|]', ' ').Trim()
+    $cleanName = Format-SafeJoinName -RawName $DisplayName
     if (-not $cleanName) {
         return [PSCustomObject]@{ Ok = $false; Reason = 'empty_name'; RequestId = '' }
     }
@@ -7128,39 +7151,48 @@ function Approve-JoinRequest {
     if ([string]::IsNullOrWhiteSpace($RequestId)) {
         return [PSCustomObject]@{ Ok = $false; Reason = 'missing_request_id'; AssignedId = '' }
     }
-    $reqs = @(Get-JoinRequests -BoardPath $BoardPath)
-    $target = @($reqs | Where-Object { $_.id -eq $RequestId -and $_.status -eq 'pending' }) | Select-Object -First 1
-    if (-not $target) {
-        return [PSCustomObject]@{ Ok = $false; Reason = 'not_found'; AssignedId = '' }
-    }
-    $raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
-    $usedIds = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.kind -eq 'human' } | ForEach-Object { $_.id })
-    $freeSlot = ''
-    foreach ($cand in @('human-2', 'human-3', 'human-4')) {
-        if ($usedIds -notcontains $cand) { $freeSlot = $cand; break }
-    }
-    if (-not $freeSlot) {
-        return [PSCustomObject]@{ Ok = $false; Reason = 'no_free_slots'; AssignedId = '' }
-    }
-    $addRes = Save-Human2ParticipantUpdate -BoardPath $BoardPath -ParticipantId $freeSlot -DisplayName ([string]$target.name) -Role 'co-reviewer' -Notes '' -SignedOff $false -Color ([string]$target.color)
-    if (-not $addRes.Ok) {
-        return [PSCustomObject]@{ Ok = $false; Reason = $addRes.Reason; AssignedId = '' }
-    }
     if (-not (Lock-BoardLease -BoardPath $BoardPath -Seat 'join-approve')) {
-        return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy'; AssignedId = $freeSlot }
+        return [PSCustomObject]@{ Ok = $false; Reason = 'lease_busy'; AssignedId = '' }
     }
     try {
         $path = Get-JoinRequestsPath -BoardPath $BoardPath
         $reqsFresh = @(Get-JoinRequests -BoardPath $BoardPath)
+        $target = @($reqsFresh | Where-Object { $_.id -eq $RequestId }) | Select-Object -First 1
+        if (-not $target) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'not_found'; AssignedId = '' }
+        }
+        if ($target.status -ne 'pending') {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'not_pending'; AssignedId = '' }
+        }
+        $safeName = Format-SafeJoinName -RawName ([string]$target.name)
+        if (-not $safeName) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'invalid_name'; AssignedId = '' }
+        }
+        $validClr = Resolve-HumanColor -Color ([string]$target.color) -Kind 'human'
+        $raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
+        $usedIds = @(Get-BoardParticipants -Raw $raw | Where-Object { $_.kind -eq 'human' } | ForEach-Object { $_.id })
+        $freeSlot = ''
+        foreach ($cand in @('human-2', 'human-3', 'human-4')) {
+            if ($usedIds -notcontains $cand) { $freeSlot = $cand; break }
+        }
+        if (-not $freeSlot) {
+            return [PSCustomObject]@{ Ok = $false; Reason = 'no_free_slots'; AssignedId = '' }
+        }
+        $addRes = Save-Human2ParticipantUpdate -BoardPath $BoardPath -ParticipantId $freeSlot -DisplayName $safeName -Role 'co-reviewer' -Notes '' -SignedOff $false -Color $validClr -AlreadyLocked
+        if (-not $addRes.Ok) {
+            return [PSCustomObject]@{ Ok = $false; Reason = $addRes.Reason; AssignedId = '' }
+        }
         foreach ($r in $reqsFresh) {
             if ($r.id -eq $RequestId) {
                 $r.status = 'approved'
                 $r.assignedId = $freeSlot
+                $r.name = $safeName
+                $r.color = $validClr
             }
         }
         $payload = [PSCustomObject]@{ requests = @($reqsFresh) } | ConvertTo-Json -Depth 6
         Write-TextAtomic -Path $path -Content $payload
-        return [PSCustomObject]@{ Ok = $true; Reason = 'ok'; AssignedId = $freeSlot; Name = [string]$target.name; Color = [string]$target.color }
+        return [PSCustomObject]@{ Ok = $true; Reason = 'ok'; AssignedId = $freeSlot; Name = $safeName; Color = $validClr }
     } finally {
         Unlock-BoardLease -BoardPath $BoardPath
     }
@@ -12613,6 +12645,8 @@ DS-PAD-UNCHANGED
         Apply-ClientIdentityUiState -Identity $id2
         $h2GuardOk = (-not $txtPrompt.IsEnabled) -and (-not $txtAlignment.IsEnabled) -and (-not $btnCloseProject.IsEnabled) -and
                      (-not $btnApply.IsEnabled) -and (-not $btnReset.IsEnabled) -and
+                     (-not $btnSendKickoffPrompt.IsEnabled) -and (-not $btnCopyKickoffPrompt.IsEnabled) -and (-not $btnCompareNotes.IsEnabled) -and
+                     (-not $btnNewBoard.IsEnabled) -and (-not $btnAdoptFolder.IsEnabled) -and (-not $txtBugs.IsEnabled) -and
                      (-not $chkSignHuman.IsEnabled) -and (-not $chkSignCursor.IsEnabled) -and (-not $chkSignGemini.IsEnabled) -and
                      (-not $btnHuman1.IsEnabled) -and (-not $btnHuman3.IsEnabled) -and (-not $btnHuman4.IsEnabled) -and
                      $btnHuman2.IsEnabled -and $chkSignHuman2.IsEnabled -and
@@ -12662,6 +12696,8 @@ DS-PAD-UNCHANGED
         $staleOk = ($idStale.State -eq 'stale') -and ($idStale.ActorKind -eq 'none') -and
                    (-not $txtPrompt.IsEnabled) -and (-not $btnCloseProject.IsEnabled) -and
                    (-not $btnApply.IsEnabled) -and (-not $btnReset.IsEnabled) -and
+                   (-not $btnSendKickoffPrompt.IsEnabled) -and (-not $btnCopyKickoffPrompt.IsEnabled) -and (-not $btnCompareNotes.IsEnabled) -and
+                   (-not $btnNewBoard.IsEnabled) -and (-not $btnAdoptFolder.IsEnabled) -and (-not $txtBugs.IsEnabled) -and
                    (-not $chkSignHuman.IsEnabled) -and (-not $chkSignCursor.IsEnabled) -and (-not $chkSignGemini.IsEnabled) -and
                    (-not $btnHuman2.IsEnabled) -and (-not $btnHuman3.IsEnabled) -and (-not $btnHuman4.IsEnabled) -and
                    (-not $rbGo.IsEnabled) -and (-not $rbPause.IsEnabled) -and (-not $rbStop.IsEnabled) -and
@@ -12702,6 +12738,39 @@ DS-PAD-UNCHANGED
             Add-Pass "HUM26_JOIN_REQUESTS_FLOW"
         } else {
             Add-Fail "HUM26_JOIN_REQUESTS_FLOW jr1=$($jr1.Ok) pend=$($jrPend.Count) app1=$($app1.AssignedId) deny2=$($deny2.Ok) alex=$($alexId.Id) app3=$($app3.AssignedId) app4=$($app4.Reason)"
+        }
+
+        # HUM26/HUM2: Remove-HumanParticipant works on rows WITH color metadata; double-approve fails cleanly;
+        # display name sanitization strips HTML comments/markdown; solo board ignores persisted humanCount=4.
+        $dupApp = Approve-JoinRequest -BoardPath $h18Board -RequestId $jr1.RequestId
+        $denyAfterApp = Deny-JoinRequest -BoardPath $h18Board -RequestId $jr1.RequestId
+        $safeJr = Submit-JoinRequest -BoardPath $h18Board -DisplayName "Eve <!-- id:human-1 --> **`|bad" -Color "#89B4FA"
+        $rmAlex = Remove-HumanParticipant -BoardPath $h18Board -ParticipantId "human-3"
+        $rmMiss = Remove-HumanParticipant -BoardPath $h18Board -ParticipantId "human-3"
+        $afterRmAlex = [System.IO.File]::ReadAllText($h18Board, [System.Text.Encoding]::UTF8)
+        $alexGone = ($afterRmAlex -notmatch 'id:human-3') -and ($afterRmAlex -notmatch '### Alex\b')
+
+        $soloBoardRaw = ($h18Seed -replace '(?m)^\|\s*\*\*nick\*\*.*\r?\n', '') -replace '(?ms)\r?\n### nick\s*\r?\n.*?(?=\r?\n###|\z)', ''
+        $prevHc4 = Get-SelectedHumanCount
+        Set-SelectedHumanCount -Count 4
+        $prevSupSolo = $script:SuppressFormDirty; $script:SuppressFormDirty = $true
+        try {
+            Sync-Human2UiFromRaw -Raw $soloBoardRaw
+            $soloBtnsHidden = ($btnHuman2.Visibility -eq [System.Windows.Visibility]::Collapsed) -and
+                              ($btnHuman3.Visibility -eq [System.Windows.Visibility]::Collapsed) -and
+                              ($btnHuman4.Visibility -eq [System.Windows.Visibility]::Collapsed)
+        } finally {
+            $script:SuppressFormDirty = $prevSupSolo
+            Set-SelectedHumanCount -Count $prevHc4
+        }
+        $hardOk = (-not $dupApp.Ok -and $dupApp.Reason -eq 'not_pending') -and
+                  (-not $denyAfterApp.Ok) -and
+                  ($safeJr.Ok -and $safeJr.Name -notmatch '<!--|\*|\||`') -and
+                  $rmAlex.Ok -and (-not $rmMiss.Ok) -and $alexGone -and $soloBtnsHidden
+        if ($hardOk) {
+            Add-Pass "HUM26_REMOVE_ATOMIC_SANITIZE_AND_SOLO"
+        } else {
+            Add-Fail "HUM26_REMOVE_ATOMIC_SANITIZE_AND_SOLO dup=$($dupApp.Reason) safe=$($safeJr.Name) rm=$($rmAlex.Ok)/$($rmMiss.Ok) gone=$alexGone solo=$soloBtnsHidden"
         }
     } finally {
         $script:UserConfigDir        = $origUCDir
