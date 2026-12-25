@@ -4982,7 +4982,9 @@ $armExplicitLeadResume = {
 function Save-FlowControlImmediate {
     param(
         [string]$BoardPath = $script:BlackboardPath,
-        [string]$RequestedFlow = ""
+        [string]$RequestedFlow = "",
+        [string]$ActorKind = 'lead',
+        [switch]$ExplicitLeadResume
     )
     if ([string]::IsNullOrWhiteSpace($RequestedFlow)) { $RequestedFlow = Get-FlowControlString }
     if ([string]::IsNullOrWhiteSpace($BoardPath) -or -not (Test-Path -LiteralPath $BoardPath)) { return $false }
@@ -4992,23 +4994,56 @@ function Save-FlowControlImmediate {
     }
     try {
         $raw = [System.IO.File]::ReadAllText($BoardPath, [System.Text.Encoding]::UTF8)
-        if ($raw -notmatch '>\s*\*\*Flow Control\*\*:\s*`[^`]+`') { return $false }
-        $updated = [regex]::Replace($raw, '(>\s*\*\*Flow Control\*\*:\s*`)[^`]+(`)', "`${1}$RequestedFlow`${2}", 1)
+        $flowReadPat = '(?m)^>\s*\*\*Flow Control\*\*:\s*`([^`]+)`(?=\r?$)'
+        $flowRepPat  = '(?m)^(>\s*\*\*Flow Control\*\*:\s*`)[^`]+(`)(?=\r?$)'
+        if ($raw -notmatch $flowReadPat) { return $false }
+        $diskFlow = $Matches[1]
+        $leadExplicit = ([bool]$ExplicitLeadResume) -or (
+            $ActorKind -eq 'lead' -and
+            [bool]$script:ExplicitLeadResumeForStop -and
+            $script:ExplicitLeadResumeForStop -eq $diskFlow -and
+            [bool]$script:ExplicitLeadResumeSnapshot -and
+            $script:ExplicitLeadResumeSnapshot -eq $raw
+        )
+        $tx = Resolve-FlowControlTransition -DiskFlow $diskFlow -RequestedFlow $RequestedFlow -ActorKind $ActorKind -ExplicitLeadResume:$leadExplicit
+        if ($tx.Blocked) {
+            $script:ObservedDiskStopFlow = $diskFlow
+            $script:ObservedDiskStopSnapshot = $raw
+            $script:ExplicitLeadResumeForStop = ""
+            $script:ExplicitLeadResumeSnapshot = ""
+            $script:LastObservedDiskFlow = $diskFlow
+            $prevSupBlk = $script:SuppressFormDirty
+            $script:SuppressFormDirty = $true
+            try {
+                if ($rbStop -and $rbPause -and $rbGo) {
+                    if ($diskFlow -match 'STOP') { $rbStop.IsChecked = $true }
+                    elseif ($diskFlow -match 'PAUSE') { $rbPause.IsChecked = $true }
+                    else { $rbGo.IsChecked = $true }
+                }
+            } finally {
+                $script:SuppressFormDirty = $prevSupBlk
+            }
+            if ($txtStatus) { $txtStatus.Text = "Flow Control kept disk $diskFlow (click GO again after observing stop to resume)." }
+            return $false
+        }
+        $effectiveFlow = $tx.Flow
+        $updated = ([regex]$flowRepPat).Replace($raw, "`${1}$effectiveFlow`${2}", 1)
         if ($updated -ne $raw) {
             Write-TextAtomic -Path $BoardPath -Content $updated
         }
-        $script:LastObservedDiskFlow = $RequestedFlow
-        $script:LastReadBlackboardText = $updated
+        $script:LastObservedDiskFlow = $effectiveFlow
+        # Do NOT advance $script:LastReadBlackboardText here: $raw may contain unseen concurrent
+        # edits from another writer, which the 2s poll must still detect and load into the UI.
         $script:ExplicitLeadResumeForStop = ""
         $script:ExplicitLeadResumeSnapshot = ""
-        if ($RequestedFlow -match 'STOP|PAUSE') {
-            $script:ObservedDiskStopFlow = $RequestedFlow
+        if ($effectiveFlow -match 'STOP|PAUSE') {
+            $script:ObservedDiskStopFlow = $effectiveFlow
             $script:ObservedDiskStopSnapshot = $updated
         } else {
             $script:ObservedDiskStopFlow = ""
             $script:ObservedDiskStopSnapshot = ""
         }
-        if ($txtStatus) { $txtStatus.Text = "Flow Control synced: $RequestedFlow" }
+        if ($txtStatus) { $txtStatus.Text = "Flow Control synced: $effectiveFlow" }
         return $true
     } catch {
         if ($txtStatus) { $txtStatus.Text = "Flow Control sync failed: $($_.Exception.Message)" }
@@ -6257,11 +6292,13 @@ function Save-Human2ParticipantUpdate {
 
         if ($RequestedFlow) {
             $diskFlow = '🟢 GO'
-            if ($raw -match '>\s*\*\*Flow Control\*\*:\s*`([^`]+)`') { $diskFlow = $Matches[1] }
+            $flowReadPat = '(?m)^>\s*\*\*Flow Control\*\*:\s*`([^`]+)`(?=\r?$)'
+            $flowRepPat  = '(?m)^(>\s*\*\*Flow Control\*\*:\s*`)[^`]+(`)(?=\r?$)'
+            if ($raw -match $flowReadPat) { $diskFlow = $Matches[1] }
             $tx = Resolve-FlowControlTransition -DiskFlow $diskFlow -RequestedFlow $RequestedFlow -ActorKind 'human'
             $flowBlocked = $tx.Blocked
             if (-not $tx.Blocked -and $tx.Flow -ne $diskFlow) {
-                $raw = [regex]::Replace($raw, '(>\s*\*\*Flow Control\*\*:\s*`)[^`]+(`)', "`${1}$($tx.Flow)`${2}", 1)
+                $raw = ([regex]$flowRepPat).Replace($raw, "`${1}$($tx.Flow)`${2}", 1)
             }
         }
 
@@ -6520,6 +6557,13 @@ function Show-Human2Window {
         $btnRemoveH = New-Object System.Windows.Controls.Button; $btnRemoveH.Content = "Remove"; $btnRemoveH.Padding = "10,4"; $btnRemoveH.Margin = "0,0,10,0"
         $btnRemoveH.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#F38BA8")
         $btnRemoveH.add_Click({
+            $confirm = [System.Windows.MessageBox]::Show(
+                "Remove $defName ($defId) and their notes section from the board?",
+                "Confirm Remove Participant",
+                [System.Windows.MessageBoxButton]::YesNo,
+                [System.Windows.MessageBoxImage]::Warning
+            )
+            if ($confirm -ne [System.Windows.MessageBoxResult]::Yes) { return }
             $rm = Remove-HumanParticipant -BoardPath $script:BlackboardPath -ParticipantId $defId
             if ($rm.Ok) {
                 $newRaw = [System.IO.File]::ReadAllText($script:BlackboardPath, [System.Text.Encoding]::UTF8)
@@ -11564,10 +11608,38 @@ DS-PAD-UNCHANGED
         $afterImm = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
         $immOk = $immOk -and ($afterImm -match 'PAUSE') -and ($afterImm -match 'SOLO-OBJECTIVE') -and (-not (Test-Path -LiteralPath (Join-Path $h27Dir "lease.json")))
 
-        if ($soloHidden -and $threeOk -and $rmOk -and $cfgOk -and $immOk) {
+        # Immediate flow-save security + integrity checks (a40805f review blockers):
+        # 1) Non-Lead cannot downgrade STOP->PAUSE or clear STOP->GO via Save-FlowControlImmediate
+        # 2) Stale Lead GO without matching snapshot cannot clear disk ALL STOP
+        # 3) Anchored header replace must NOT touch quoted Flow Control lines inside scratchpads (CRLF)
+        # 4) Save-FlowControlImmediate must NOT advance LastReadBlackboardText over unseen disk edits
+        $quoteRaw = ($h27Solo -replace "\r?\n", "`r`n") + "`r`n> **Flow Control**: ``QUOTED-STAY-UNTOUCHED```r`n"
+        $quoteRaw = ([regex]'(?m)^>\s*\*\*Flow Control\*\*:\s*`[^`]+`(?=\r?$)').Replace($quoteRaw, '> **Flow Control**: `🔴 ALL STOP`', 1)
+        [System.IO.File]::WriteAllText($h27Board, $quoteRaw, (New-Object System.Text.UTF8Encoding($false)))
+        $origLR = $script:LastReadBlackboardText
+        $script:LastReadBlackboardText = "OLD-BEFORE-CONCURRENT-EDIT"
+        $script:ObservedDiskStopFlow = ""
+        $script:ObservedDiskStopSnapshot = ""
+        $script:ExplicitLeadResumeForStop = ""
+        $script:ExplicitLeadResumeSnapshot = ""
+
+        $blkNonLeadGo = -not (Save-FlowControlImmediate -BoardPath $h27Board -RequestedFlow '🟢 GO' -ActorKind 'human')
+        $blkNonLeadPause = -not (Save-FlowControlImmediate -BoardPath $h27Board -RequestedFlow '🟡 PAUSE (Wait for Human)' -ActorKind 'human')
+        $blkStaleLead = -not (Save-FlowControlImmediate -BoardPath $h27Board -RequestedFlow '🟢 GO' -ActorKind 'lead')
+
+        # Now Lead deliberately resumes exact observed snapshot
+        & $armExplicitLeadResume
+        $resOk = Save-FlowControlImmediate -BoardPath $h27Board -RequestedFlow '🟢 GO' -ActorKind 'lead'
+        $afterQuote = [System.IO.File]::ReadAllText($h27Board, [System.Text.Encoding]::UTF8)
+        $quotedKept = ($afterQuote -match 'QUOTED-STAY-UNTOUCHED')
+        $headerIsGo = ($afterQuote -match '(?m)^>\s*\*\*Flow Control\*\*:\s*`🟢 GO`(?=\r?$)')
+        $lastReadPreserved = ($script:LastReadBlackboardText -eq "OLD-BEFORE-CONCURRENT-EDIT")
+        $script:LastReadBlackboardText = $origLR
+
+        if ($soloHidden -and $threeOk -and $rmOk -and $cfgOk -and $immOk -and $blkNonLeadGo -and $blkNonLeadPause -and $blkStaleLead -and $resOk -and $quotedKept -and $headerIsGo -and $lastReadPreserved) {
             Add-Pass "HUM27_HUMAN_COUNT_AND_ROLE_PERSIST"
         } else {
-            Add-Fail "HUM27_HUMAN_COUNT_AND_ROLE_PERSIST solo=$soloHidden three=$threeOk rm=$rmOk cfg=$cfgOk imm=$immOk"
+            Add-Fail "HUM27_HUMAN_COUNT_AND_ROLE_PERSIST solo=$soloHidden three=$threeOk rm=$rmOk cfg=$cfgOk imm=$immOk blk=$blkNonLeadGo/$blkNonLeadPause/$blkStaleLead res=$resOk quote=$quotedKept hdr=$headerIsGo lr=$lastReadPreserved"
         }
     } finally {
         Set-SelectedHumanCount -Count $origHcCount
