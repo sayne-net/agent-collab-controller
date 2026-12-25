@@ -7600,6 +7600,13 @@ function Get-ClientIdentityControlPolicy {
         # relaunch_safe (1) — restart the local UI without saving shared state; H2 never gets
         # the Lead's save-on-relaunch path, and Update App remains lead_only.
         btnRelaunch            = 'relaunch_safe'
+        # board_navigation (3) — switch to another local/project board or its failover copy.
+        # These handlers never save the current shared board for non-Lead identities; a dirty
+        # non-Lead form is discarded. Keeping this available even when an identity is unset/stale
+        # lets a human open a different board they own without editing the current board.
+        btnSwitchBoard         = 'board_navigation'
+        btnSwitchBoardSource   = 'board_navigation'
+        cbRecentBoards         = 'board_navigation'
         # human_slot_or_escalate (8)
         btnHuman2              = 'human_slot_or_escalate'
         btnHuman3              = 'human_slot_or_escalate'
@@ -7609,7 +7616,7 @@ function Get-ClientIdentityControlPolicy {
         chkSignHuman4          = 'human_slot_or_escalate'
         rbPause                = 'human_slot_or_escalate'
         rbStop                 = 'human_slot_or_escalate'
-        # lead_only (53) — includes Update/SwitchBoard/RecentBoards (save/pull/registry side effects)
+        # lead_only (50) — includes Update/NewBoard/Adopt (save/pull/registry side effects)
         btnAdoptFolder         = 'lead_only'
         btnApply               = 'lead_only'
         btnCloseProject        = 'lead_only'
@@ -7633,8 +7640,6 @@ function Get-ClientIdentityControlPolicy {
         btnSendKickoffPrompt   = 'lead_only'
         btnSubmitNoteItem      = 'lead_only'
         btnSubmitObjectiveItem = 'lead_only'
-        btnSwitchBoard         = 'lead_only'
-        btnSwitchBoardSource   = 'lead_only'
         btnUpdateController    = 'lead_only'
         cbAutoStepMode         = 'lead_only'
         cbCursorRole           = 'lead_only'
@@ -7644,7 +7649,6 @@ function Get-ClientIdentityControlPolicy {
         cbKickoffTarget        = 'lead_only'
         cbPhase                = 'lead_only'
         cbPresets              = 'lead_only'
-        cbRecentBoards         = 'lead_only'
         cbSeat1Client          = 'lead_only'
         cbSeat2Client          = 'lead_only'
         chkAutoSwitchSeat      = 'lead_only'
@@ -7724,6 +7728,7 @@ function Apply-ClientIdentityUiState {
             'local_ui_only'        { $desired = $true }
             'lead_only'            { $desired = $allowLead }
             'relaunch_safe'        { $desired = $allowEscalate }
+            'board_navigation'     { $desired = $true }
             'human_slot_or_escalate' {
                 if ($name -eq 'rbPause' -or $name -eq 'rbStop') {
                     $desired = $allowEscalate
@@ -14173,7 +14178,7 @@ DS-PAD-UNCHANGED
         $invNames = @(Get-MainWindowInteractiveControlNames)
         $pol = Get-ClientIdentityControlPolicy
         $unclassified = @($invNames | Where-Object { -not $pol.ContainsKey($_) })
-        $mustBeLead = @('btnRepromptCursor','btnRepromptGemini','btnRepromptBoth','btnPromoteSeat1','btnPromoteSeat2','cbPhase','cbPresets','btnUpdateController','btnSwitchBoard','btnSwitchBoardSource','cbRecentBoards')
+        $mustBeLead = @('btnRepromptCursor','btnRepromptGemini','btnRepromptBoth','btnPromoteSeat1','btnPromoteSeat2','cbPhase','cbPresets','btnUpdateController')
         $leadClassOk = (@($mustBeLead | Where-Object { $pol[$_] -ne 'lead_only' }).Count -eq 0)
         $stateMismatches = [System.Collections.Generic.List[string]]::new()
         $testStates = @(
@@ -14194,6 +14199,7 @@ DS-PAD-UNCHANGED
                     'local_ui_only'        { $true }
                     'lead_only'            { ($st.Id.State -eq 'lead') }
                     'relaunch_safe'        { ($st.Id.State -eq 'lead' -or $st.Id.State -eq 'human') }
+                    'board_navigation'     { $true }
                     'human_slot_or_escalate' {
                         if ($n -eq 'rbPause' -or $n -eq 'rbStop') {
                             ($st.Id.State -eq 'lead' -or $st.Id.State -eq 'human')

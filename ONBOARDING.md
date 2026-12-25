@@ -112,6 +112,8 @@ The Lead sets each second human's **access level** in that same dialog:
 
 New humans start at **Read only**. Existing participants without an access entry retain the legacy **Approval** behaviour.
 
+Board navigation is separate from content access. Any client — including an H2, an unset identity, or a stale identity — may use **Browse**, the recent-boards list, or **Use Fallback** to switch to a different board (for example, one they own). On a non-Lead client a dirty form is discarded without saving the current shared board. **New Project Board** and **Adopt Folder** remain Lead-only.
+
 ### Lead lock and legacy boards
 
 Creating a new board as the Lead generates a board ID and a Lead key. The secret key stays on that PC in `$HOME\.blackboard\lead-keys.json`; only a salted verifier is shared in `.ai/lead-lock.json`. Choosing Lead on another PC prompts for a copy of the key (the Lead can use **Copy Lead key** in the Lead Options dialog). Legacy boards stay unlocked: the Lead can use **Lock Lead role to this PC** in the Lead Options dialog to add a board ID and key. If the key is lost, there is no in-app recovery. This is a convenience lock against accidentally claiming Lead, not authentication against someone with write access to the folder.

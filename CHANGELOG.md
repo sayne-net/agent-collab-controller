@@ -18,6 +18,7 @@ Releases adopt 80's and 90's arcade game names as optional release codenames.
 - **EOL-preserving, pad-scoped edit tool & rule (HUM8)**: Added `scripts/board-append.ps1` (`-Seat`, `-Text`/`-TextFile`, `-SignOff`, `-Verify`) and documented the rule in `.cursor/rules/agent-collab.mdc`, `.agents/skills/blackboard/SKILL.md`, and `docs/PROTOCOL.md`, backed by headless check `HUM8_BOARD_APPEND_VERIFY`.
 
 ### Fixed
+- **Second humans can switch boards (HUM32)**: Browse, recent-boards selection, and Use Fallback are now enabled for all client states, including H2 and unset/stale identities. Non-Lead switching discards unsaved form state without writing the current shared board; a human can move to a board they own and work there as its Lead. New Project Board/Adopt Folder and app updates remain Lead-only.
 - **Hermes / DeepSeek New Chat dispatch (HUM9)**: Added `newChatVia`/`newChatKeys` profile fields (`.ai/clients.example.json` and `Get-ClientConfiguration`; `Hermes` = `keys`/`^n`, `DeepSeek` = `none`), fail-closed `Send-AgentChatPaste` handling (keeping `chkNewChatKickoff` armed when unverified or when `Both` mode partially fails), and headless regression `HUM9_HERMES_NEWCHAT`.
 
 ## [v1.6.25] — Unreleased
