@@ -72,17 +72,34 @@ function Test-ActiveClientIsLead {
 }
 
 function Test-CodexNewChatTargeted {
-    param([string]$Seat1, [string]$Seat2, [string]$Target)
-    if ($Target -eq "Both") { return ($Seat1 -eq "Codex" -or $Seat2 -eq "Codex") }
-    if ($Target -eq "Seat1") { return ($Seat1 -eq "Codex") }
-    if ($Target -eq "Seat2") { return ($Seat2 -eq "Codex") }
+    param(
+        [string]$Seat1,
+        [string]$Seat2,
+        [string]$Target,
+        [string]$Seat3 = "",
+        [string]$Seat4 = "",
+        [int]$AiCount = 2
+    )
+    $active = @($Seat1, $Seat2, $Seat3, $Seat4) | Select-Object -First ([Math]::Max(1, [Math]::Min(4, $AiCount)))
+    if ($Target -eq "Both" -or $Target -eq "All") { return ($active -contains "Codex") }
+    if ($Target -match '^Seat([1-4])$') {
+        $slot = [int]$Matches[1]
+        if ($slot -gt $active.Count) { return $false }
+        return ($active[$slot - 1] -eq "Codex")
+    }
     return $false
 }
 
 function Test-RelaunchScriptLocked {
     if (-not $script:DiskScriptIsNewer) { return $false }
     $secondsSinceWrite = if ($script:NewerScriptSinceUtc) { ([DateTime]::UtcNow - $script:NewerScriptSinceUtc).TotalSeconds } else { 999 }
-    $isImplementActive = ((Get-PhaseString) -eq "implement" -or ($cbCursorRole -and $cbCursorRole.Text -eq "implement") -or ($cbGeminiRole -and $cbGeminiRole.Text -eq "implement"))
+    $isImplementActive = (
+        (Get-PhaseString) -eq "implement" -or
+        ($cbCursorRole -and $cbCursorRole.Text -eq "implement") -or
+        ($cbGeminiRole -and $cbGeminiRole.Text -eq "implement") -or
+        ($cbSeat3Role -and $cbSeat3Role.Visibility -eq [System.Windows.Visibility]::Visible -and $cbSeat3Role.Text -eq "implement") -or
+        ($cbSeat4Role -and $cbSeat4Role.Visibility -eq [System.Windows.Visibility]::Visible -and $cbSeat4Role.Text -eq "implement")
+    )
     return (($secondsSinceWrite -lt 4) -or ($isImplementActive -and $secondsSinceWrite -lt 6))
 }
 
@@ -1292,6 +1309,10 @@ if (-not ([System.Management.Automation.PSTypeName]"WinHelper").Type) {
         <!-- 2: Agent Roles, Sign-off, & Issue Tracker Card -->
         <Border Grid.Row="2" Background="#1E1E2E" CornerRadius="8" Padding="10,8" Margin="0,0,0,8" BorderBrush="#313244" BorderThickness="1">
             <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
@@ -1300,8 +1321,17 @@ if (-not ([System.Management.Automation.PSTypeName]"WinHelper").Type) {
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
 
-                <!-- AI 1 Role -->
-                <StackPanel Grid.Column="0" Margin="0,0,6,0">
+                <!-- AI 1 Role + AI Count Selector -->
+                <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,6,0">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                        <TextBlock Name="lblAiCount" Text="AIs:" FontSize="10" Foreground="#BAC2DE" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                        <ComboBox Name="cbAiCount" Width="42" SelectedIndex="1" FontSize="10" Padding="4,0" ToolTip="Number of active AI seats (1 to 4, default 2). Lowering deactivates higher seats without deleting scratchpad notes.">
+                            <ComboBoxItem Content="1"/>
+                            <ComboBoxItem Content="2"/>
+                            <ComboBoxItem Content="3"/>
+                            <ComboBoxItem Content="4"/>
+                        </ComboBox>
+                    </StackPanel>
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -1323,7 +1353,7 @@ if (-not ([System.Management.Automation.PSTypeName]"WinHelper").Type) {
                     </Grid>
                 </StackPanel>
 
-                <StackPanel Grid.Column="1" Margin="6,0" VerticalAlignment="Center">
+                <StackPanel Grid.Row="0" Grid.Column="1" Margin="6,0" VerticalAlignment="Center">
                     <TextBlock Text="Implementation Scope" FontWeight="Bold" FontSize="11" Foreground="#CBA6F7" Margin="0,0,0,4"/>
                     <ComboBox Name="cbImplementMode" Width="160" SelectedIndex="0">
                         <ComboBoxItem Content="Code" ToolTip="Edits tracked files in the target repo."/>
@@ -1332,7 +1362,7 @@ if (-not ([System.Management.Automation.PSTypeName]"WinHelper").Type) {
                 </StackPanel>
 
                 <!-- AI 2 Role -->
-                <StackPanel Grid.Column="2" Margin="6,0,6,0">
+                <StackPanel Name="panelSeat2Role" Grid.Row="0" Grid.Column="2" Margin="6,0,6,0" VerticalAlignment="Bottom">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -1344,6 +1374,51 @@ if (-not ([System.Management.Automation.PSTypeName]"WinHelper").Type) {
                             <ComboBox Name="cbGeminiRole" Width="110" SelectedIndex="5">
                                 <ComboBoxItem Content="review"/>
                                 <ComboBoxItem Content="implement"/>
+                                <ComboBoxItem Content="advise"/>
+                                <ComboBoxItem Content="inventory"/>
+                                <ComboBoxItem Content="plan"/>
+                                <ComboBoxItem Content="idle"/>
+                                <ComboBoxItem Content="none"/>
+                            </ComboBox>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+
+                <!-- AI 3 & AI 4 Roles (collapsed when aiCount <= 2) -->
+                <StackPanel Name="panelSeat3Role" Grid.Row="1" Grid.Column="0" Margin="0,6,6,0" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Name="lblSeat3Role" Text="AI 3 Role" FontWeight="Bold" FontSize="11" Foreground="#F9E2AF" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <StackPanel Grid.Column="1">
+                            <ComboBox Name="cbSeat3Client" Width="110" Margin="0,0,0,3" Padding="4,2" FontSize="11" FontWeight="SemiBold" ToolTip="Select AI Client / IDE profile for Seat 3"/>
+                            <ComboBox Name="cbSeat3Role" Width="110" SelectedIndex="5">
+                                <ComboBoxItem Content="implement"/>
+                                <ComboBoxItem Content="review"/>
+                                <ComboBoxItem Content="advise"/>
+                                <ComboBoxItem Content="inventory"/>
+                                <ComboBoxItem Content="plan"/>
+                                <ComboBoxItem Content="idle"/>
+                                <ComboBoxItem Content="none"/>
+                            </ComboBox>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+
+                <StackPanel Name="panelSeat4Role" Grid.Row="1" Grid.Column="2" Margin="6,6,6,0" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Name="lblSeat4Role" Text="AI 4 Role" FontWeight="Bold" FontSize="11" Foreground="#CBA6F7" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <StackPanel Grid.Column="1">
+                            <ComboBox Name="cbSeat4Client" Width="110" Margin="0,0,0,3" Padding="4,2" FontSize="11" FontWeight="SemiBold" ToolTip="Select AI Client / IDE profile for Seat 4"/>
+                            <ComboBox Name="cbSeat4Role" Width="110" SelectedIndex="5">
+                                <ComboBoxItem Content="implement"/>
+                                <ComboBoxItem Content="review"/>
                                 <ComboBoxItem Content="advise"/>
                                 <ComboBoxItem Content="inventory"/>
                                 <ComboBoxItem Content="plan"/>
@@ -1381,6 +1456,10 @@ if (-not ([System.Management.Automation.PSTypeName]"WinHelper").Type) {
                         <CheckBox Name="chkGateSeat1" Content="Gate" IsChecked="True" Margin="0,0,6,2" ToolTip="Seat 1 counts toward sign-off"/>
                         <CheckBox Name="chkSignGemini" Content="AI 2" Margin="0,0,4,2"/>
                         <CheckBox Name="chkGateSeat2" Content="Gate" IsChecked="True" Margin="0,0,4,2" ToolTip="Seat 2 counts toward sign-off"/>
+                        <CheckBox Name="chkSignSeat3" Content="AI 3" Visibility="Collapsed" Margin="0,0,4,2"/>
+                        <CheckBox Name="chkGateSeat3" Content="Gate" IsChecked="True" Visibility="Collapsed" Margin="0,0,6,2" ToolTip="Seat 3 counts toward sign-off"/>
+                        <CheckBox Name="chkSignSeat4" Content="AI 4" Visibility="Collapsed" Margin="0,0,4,2"/>
+                        <CheckBox Name="chkGateSeat4" Content="Gate" IsChecked="True" Visibility="Collapsed" Margin="0,0,4,2" ToolTip="Seat 4 counts toward sign-off"/>
                     </WrapPanel>
                     <TextBlock Name="txtGitStatusSummary" Text="Git: clean" FontSize="10" Foreground="#A6ADC8" Margin="0,2,0,0" ToolTip="Read-only git status for active repository"/>
                 </StackPanel>
@@ -1564,9 +1643,11 @@ if (-not ([System.Management.Automation.PSTypeName]"WinHelper").Type) {
                 <!-- Row 0 Left: Kickoff Controls -->
                 <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="🚀 Kickoff:" FontWeight="Bold" FontSize="11" Foreground="#A6E3A1" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <ComboBox Name="cbKickoffTarget" Width="105" SelectedIndex="2" Margin="0,0,6,0" ToolTip="Select kickoff recipient target (Seat 1, Seat 2, or Both)">
+                    <ComboBox Name="cbKickoffTarget" Width="105" SelectedIndex="4" Margin="0,0,6,0" ToolTip="Select kickoff recipient target (active AI seat or Both/All)">
                         <ComboBoxItem Name="cbiKickoffSeat1" Content="AI 1" Tag="Seat1"/>
                         <ComboBoxItem Name="cbiKickoffSeat2" Content="AI 2" Tag="Seat2"/>
+                        <ComboBoxItem Name="cbiKickoffSeat3" Content="AI 3" Tag="Seat3" Visibility="Collapsed"/>
+                        <ComboBoxItem Name="cbiKickoffSeat4" Content="AI 4" Tag="Seat4" Visibility="Collapsed"/>
                         <ComboBoxItem Name="cbiKickoffBoth" Content="Both" Tag="Both"/>
                     </ComboBox>
                     <CheckBox Name="chkAutoSwitchSeat" Content="⇄ Auto-Switch" IsChecked="False" Foreground="#BAC2DE" VerticalAlignment="Center" Margin="0,0,6,0" ToolTip="When on, automatically switches kickoff target between Seat 1 and Seat 2 after each prompt copy/send. Inactive when target is Both."/>
@@ -1837,6 +1918,16 @@ $rbStop                = $window.FindName("rbStop")
 $cbPhase               = $window.FindName("cbPhase")
 $cbCursorRole          = $window.FindName("cbCursorRole")
 $cbGeminiRole          = $window.FindName("cbGeminiRole")
+$cbAiCount             = $window.FindName("cbAiCount")
+$panelSeat2Role        = $window.FindName("panelSeat2Role")
+$panelSeat3Role        = $window.FindName("panelSeat3Role")
+$panelSeat4Role        = $window.FindName("panelSeat4Role")
+$cbSeat3Client         = $window.FindName("cbSeat3Client")
+$cbSeat4Client         = $window.FindName("cbSeat4Client")
+$cbSeat3Role           = $window.FindName("cbSeat3Role")
+$cbSeat4Role           = $window.FindName("cbSeat4Role")
+$lblSeat3Role          = $window.FindName("lblSeat3Role")
+$lblSeat4Role          = $window.FindName("lblSeat4Role")
 $cbHumanCount          = $window.FindName("cbHumanCount")
 $chkSignHuman          = $window.FindName("chkSignHuman")
 $btnHuman1             = $window.FindName("btnHuman1")
@@ -1848,6 +1939,8 @@ $chkSignHuman4         = $window.FindName("chkSignHuman4")
 $btnHuman4             = $window.FindName("btnHuman4")
 $chkSignCursor         = $window.FindName("chkSignCursor")
 $chkSignGemini         = $window.FindName("chkSignGemini")
+$chkSignSeat3          = $window.FindName("chkSignSeat3")
+$chkSignSeat4          = $window.FindName("chkSignSeat4")
 $cbAutoStepMode        = $window.FindName("cbAutoStepMode")
 $chkAutoStep           = $null  # Legacy compatibility
 $txtIssueNum           = $window.FindName("txtIssueNum")
@@ -1878,6 +1971,8 @@ $cbKickoffTarget       = $window.FindName("cbKickoffTarget")
 $chkAutoSwitchSeat     = $window.FindName("chkAutoSwitchSeat")
 $cbiKickoffSeat1       = $window.FindName("cbiKickoffSeat1")
 $cbiKickoffSeat2       = $window.FindName("cbiKickoffSeat2")
+$cbiKickoffSeat3       = $window.FindName("cbiKickoffSeat3")
+$cbiKickoffSeat4       = $window.FindName("cbiKickoffSeat4")
 $cbiKickoffBoth        = $window.FindName("cbiKickoffBoth")
 $btnCopyKickoffPrompt  = $window.FindName("btnCopyKickoffPrompt")
 $btnSendKickoffPrompt  = $window.FindName("btnSendKickoffPrompt")
@@ -1905,6 +2000,8 @@ $cbImplementMode       = $window.FindName("cbImplementMode")
 $btnStats              = $window.FindName("btnStats")
 $chkGateSeat1          = $window.FindName("chkGateSeat1")
 $chkGateSeat2          = $window.FindName("chkGateSeat2")
+$chkGateSeat3          = $window.FindName("chkGateSeat3")
+$chkGateSeat4          = $window.FindName("chkGateSeat4")
 $chkShowObjective      = $window.FindName("chkShowObjective")
 $chkShowAlignment      = $window.FindName("chkShowAlignment")
 $chkShowNotes          = $window.FindName("chkShowNotes")
@@ -1927,6 +2024,9 @@ function Get-ClientConfiguration {
     $defaultConfig = [PSCustomObject]@{
         seat1 = "AI 1"
         seat2 = "AI 2"
+        seat3 = "AI 3"
+        seat4 = "AI 4"
+        aiCount = 2
         boardPath = ""
         recentBoards = @()
         boardSeats = [PSCustomObject]@{}
@@ -1936,6 +2036,8 @@ function Get-ClientConfiguration {
         profiles = [PSCustomObject]@{
             "AI 1" = [PSCustomObject]@{ process = ""; description = "Generic Seat 1 (Manual Clipboard Copy)" }
             "AI 2" = [PSCustomObject]@{ process = ""; description = "Generic Seat 2 (Manual Clipboard Copy)" }
+            "AI 3" = [PSCustomObject]@{ process = ""; description = "Generic Seat 3 (Manual Clipboard Copy)" }
+            "AI 4" = [PSCustomObject]@{ process = ""; description = "Generic Seat 4 (Manual Clipboard Copy)" }
             "Cursor" = [PSCustomObject]@{ process = "Cursor"; description = "Cursor AI IDE" }
             "Antigravity" = [PSCustomObject]@{ process = "Antigravity"; description = "Google Antigravity IDE" }
             "Windsurf" = [PSCustomObject]@{ process = "Windsurf"; description = "Codeium Windsurf IDE" }
@@ -1959,8 +2061,19 @@ function Get-ClientConfiguration {
             if (-not $obj.PSObject.Properties['autoSwitchSeat']) { $obj | Add-Member -NotePropertyName "autoSwitchSeat" -NotePropertyValue $false -Force }
             if (-not $obj.PSObject.Properties['role1']) { $obj | Add-Member -NotePropertyName "role1" -NotePropertyValue "" -Force }
             if (-not $obj.PSObject.Properties['role2']) { $obj | Add-Member -NotePropertyName "role2" -NotePropertyValue "" -Force }
+            if (-not $obj.PSObject.Properties['role3']) { $obj | Add-Member -NotePropertyName "role3" -NotePropertyValue "idle" -Force }
+            if (-not $obj.PSObject.Properties['role4']) { $obj | Add-Member -NotePropertyName "role4" -NotePropertyValue "idle" -Force }
+            if (-not $obj.PSObject.Properties['seat3']) { $obj | Add-Member -NotePropertyName "seat3" -NotePropertyValue "AI 3" -Force }
+            if (-not $obj.PSObject.Properties['seat4']) { $obj | Add-Member -NotePropertyName "seat4" -NotePropertyValue "AI 4" -Force }
+            if (-not $obj.PSObject.Properties['aiCount']) { $obj | Add-Member -NotePropertyName "aiCount" -NotePropertyValue 2 -Force }
             if (-not $obj.PSObject.Properties['humanCount']) { $obj | Add-Member -NotePropertyName "humanCount" -NotePropertyValue 1 -Force }
             if ($obj.profiles) {
+                if (-not $obj.profiles.PSObject.Properties['AI 3']) {
+                    $obj.profiles | Add-Member -NotePropertyName "AI 3" -NotePropertyValue ([PSCustomObject]@{ process = ""; description = "Generic Seat 3 (Manual Clipboard Copy)" }) -Force
+                }
+                if (-not $obj.profiles.PSObject.Properties['AI 4']) {
+                    $obj.profiles | Add-Member -NotePropertyName "AI 4" -NotePropertyValue ([PSCustomObject]@{ process = ""; description = "Generic Seat 4 (Manual Clipboard Copy)" }) -Force
+                }
                 if (-not $obj.profiles.PSObject.Properties['None']) {
                     $obj.profiles | Add-Member -NotePropertyName "None" -NotePropertyValue ([PSCustomObject]@{ process = ""; description = "Empty seat. Left out of kickoff and the sign-off gate." }) -Force
                 }
@@ -2147,9 +2260,15 @@ function Save-ClientConfiguration {
         $cfg = $script:ClientConfig
         if (-not $cfg) { $cfg = Get-ClientConfiguration }
 
+        $s3 = Get-SeatClientBySlot -Slot 3
+        $s4 = Get-SeatClientBySlot -Slot 4
+        $aiCountVal = Get-SelectedAiCount
         $propsToEnsure = @{
             "seat1"          = $s1
             "seat2"          = $s2
+            "seat3"          = $s3
+            "seat4"          = $s4
+            "aiCount"        = $aiCountVal
             "boardPath"      = $script:BlackboardPath
             "tooltips"       = $true
             "audioCue"       = $false
@@ -2157,6 +2276,8 @@ function Save-ClientConfiguration {
             "autoSwitchSeat" = $false
             "role1"          = ""
             "role2"          = ""
+            "role3"          = "idle"
+            "role4"          = "idle"
             "humanCount"     = 1
             "recentBoards"   = @()
             "boardSeats"     = [PSCustomObject]@{}
@@ -2169,6 +2290,9 @@ function Save-ClientConfiguration {
 
         $cfg.seat1 = $s1
         $cfg.seat2 = $s2
+        $cfg.seat3 = $s3
+        $cfg.seat4 = $s4
+        $cfg.aiCount = $aiCountVal
         $cfg.boardPath = $script:BlackboardPath
         $tooltipsVal = if ($chkEnableTooltips) { [bool]$chkEnableTooltips.IsChecked } elseif ($null -ne $cfg.tooltips) { [bool]$cfg.tooltips } else { $true }
         $cfg.tooltips = $tooltipsVal
@@ -2193,8 +2317,12 @@ function Save-ClientConfiguration {
         if (-not $script:PreferSavedRolesOnStartup) {
             $r1Now = & $getComboVal $cbCursorRole
             $r2Now = & $getComboVal $cbGeminiRole
+            $r3Now = & $getComboVal $cbSeat3Role
+            $r4Now = & $getComboVal $cbSeat4Role
             if (-not [string]::IsNullOrWhiteSpace($r1Now)) { $cfg.role1 = $r1Now }
             if (-not [string]::IsNullOrWhiteSpace($r2Now)) { $cfg.role2 = $r2Now }
+            if (-not [string]::IsNullOrWhiteSpace($r3Now)) { $cfg.role3 = $r3Now }
+            if (-not [string]::IsNullOrWhiteSpace($r4Now)) { $cfg.role4 = $r4Now }
         }
         if ($cbHumanCount -and $cbHumanCount.SelectedItem) {
             $hc = 1
@@ -2212,8 +2340,11 @@ function Save-ClientConfiguration {
             }
             if ($resolvedPath) {
                 $boardSeatObj = [PSCustomObject]@{
-                    seat1 = $s1
-                    seat2 = $s2
+                    seat1   = $s1
+                    seat2   = $s2
+                    seat3   = $s3
+                    seat4   = $s4
+                    aiCount = $aiCountVal
                 }
                 $cfg.boardSeats | Add-Member -NotePropertyName $resolvedPath -NotePropertyValue $boardSeatObj -Force
             }
@@ -2317,6 +2448,9 @@ function Save-ClientConfiguration {
             '$schema'      = "https://json-schema.org/draft/2020-12/schema"
             seat1          = $s1
             seat2          = $s2
+            seat3          = $s3
+            seat4          = $s4
+            aiCount        = $aiCountVal
             boardPath      = $script:BlackboardPath
             workspaces     = $workspaces
             shipBranch     = $script:ShipBranch
@@ -2328,6 +2462,8 @@ function Save-ClientConfiguration {
             autoSwitchSeat = $autoSwitchVal
             role1          = [string]$cfg.role1
             role2          = [string]$cfg.role2
+            role3          = [string]$cfg.role3
+            role4          = [string]$cfg.role4
             humanCount     = [int]$cfg.humanCount
             profiles       = $cfg.profiles
         }
@@ -2401,6 +2537,158 @@ function Get-Seat2Client {
         return $val
     }
     return "AI 2"
+}
+
+function Get-SeatClientBySlot {
+    param([int]$Slot)
+    switch ($Slot) {
+        1 { return (Get-Seat1Client) }
+        2 { return (Get-Seat2Client) }
+        3 {
+            if ($cbSeat3Client -and $cbSeat3Client.SelectedItem) { return [string]$cbSeat3Client.SelectedItem }
+            if ($script:ClientConfig -and $script:ClientConfig.PSObject.Properties['seat3'] -and $script:ClientConfig.seat3) { return [string]$script:ClientConfig.seat3 }
+            return "AI 3"
+        }
+        4 {
+            if ($cbSeat4Client -and $cbSeat4Client.SelectedItem) { return [string]$cbSeat4Client.SelectedItem }
+            if ($script:ClientConfig -and $script:ClientConfig.PSObject.Properties['seat4'] -and $script:ClientConfig.seat4) { return [string]$script:ClientConfig.seat4 }
+            return "AI 4"
+        }
+        default { return "" }
+    }
+}
+
+function Get-SeatRoleCombo {
+    param([int]$Slot)
+    switch ($Slot) {
+        1 { return $cbCursorRole }
+        2 { return $cbGeminiRole }
+        3 { return $cbSeat3Role }
+        4 { return $cbSeat4Role }
+        default { return $null }
+    }
+}
+
+function Get-SeatClientCombo {
+    param([int]$Slot)
+    switch ($Slot) {
+        1 { return $cbSeat1Client }
+        2 { return $cbSeat2Client }
+        3 { return $cbSeat3Client }
+        4 { return $cbSeat4Client }
+        default { return $null }
+    }
+}
+
+function Get-SeatSignCheck {
+    param([int]$Slot)
+    switch ($Slot) {
+        1 { return $chkSignCursor }
+        2 { return $chkSignGemini }
+        3 { return $chkSignSeat3 }
+        4 { return $chkSignSeat4 }
+        default { return $null }
+    }
+}
+
+function Get-SeatGateCheck {
+    param([int]$Slot)
+    switch ($Slot) {
+        1 { return $chkGateSeat1 }
+        2 { return $chkGateSeat2 }
+        3 { return $chkGateSeat3 }
+        4 { return $chkGateSeat4 }
+        default { return $null }
+    }
+}
+
+$script:SuppressAiCountChange = $false
+
+function Get-SelectedAiCount {
+    if ($cbAiCount -and $cbAiCount.SelectedItem) {
+        $n = 2
+        if ([int]::TryParse([string]$cbAiCount.SelectedItem.Content, [ref]$n) -and $n -ge 1 -and $n -le 4) {
+            return $n
+        }
+    }
+    if ($script:ClientConfig -and $script:ClientConfig.PSObject.Properties['aiCount']) {
+        $c = 0
+        if ([int]::TryParse([string]$script:ClientConfig.aiCount, [ref]$c) -and $c -ge 1 -and $c -le 4) {
+            return $c
+        }
+    }
+    return 2
+}
+
+function Update-AiSeatVisibility {
+    param([int]$Count = 0)
+    if ($Count -lt 1 -or $Count -gt 4) { $Count = Get-SelectedAiCount }
+    $vis = [System.Windows.Visibility]::Visible
+    $col = [System.Windows.Visibility]::Collapsed
+    if ($panelSeat2Role) { $panelSeat2Role.Visibility = if ($Count -ge 2) { $vis } else { $col } }
+    if ($panelSeat3Role) { $panelSeat3Role.Visibility = if ($Count -ge 3) { $vis } else { $col } }
+    if ($panelSeat4Role) { $panelSeat4Role.Visibility = if ($Count -ge 4) { $vis } else { $col } }
+    if ($chkSignGemini)  { $chkSignGemini.Visibility  = if ($Count -ge 2) { $vis } else { $col } }
+    if ($chkGateSeat2)   { $chkGateSeat2.Visibility   = if ($Count -ge 2) { $vis } else { $col } }
+    if ($chkSignSeat3)   { $chkSignSeat3.Visibility   = if ($Count -ge 3) { $vis } else { $col } }
+    if ($chkGateSeat3)   { $chkGateSeat3.Visibility   = if ($Count -ge 3) { $vis } else { $col } }
+    if ($chkSignSeat4)   { $chkSignSeat4.Visibility   = if ($Count -ge 4) { $vis } else { $col } }
+    if ($chkGateSeat4)   { $chkGateSeat4.Visibility   = if ($Count -ge 4) { $vis } else { $col } }
+    if ($cbiKickoffSeat2) { $cbiKickoffSeat2.Visibility = if ($Count -ge 2) { $vis } else { $col } }
+    if ($cbiKickoffSeat3) { $cbiKickoffSeat3.Visibility = if ($Count -ge 3) { $vis } else { $col } }
+    if ($cbiKickoffSeat4) { $cbiKickoffSeat4.Visibility = if ($Count -ge 4) { $vis } else { $col } }
+    if ($cbiKickoffBoth) {
+        $cbiKickoffBoth.Visibility = if ($Count -ge 2) { $vis } else { $col }
+        $cbiKickoffBoth.Content = if ($Count -le 2) { "Both" } else { "All ($Count)" }
+    }
+    if ($cbKickoffTarget -and $Count -eq 1 -and $cbKickoffTarget.SelectedIndex -ne 0) {
+        $cbKickoffTarget.SelectedIndex = 0
+    } elseif ($cbKickoffTarget -and $cbKickoffTarget.SelectedItem -and $cbKickoffTarget.SelectedItem.Visibility -ne $vis) {
+        $cbKickoffTarget.SelectedIndex = 4
+    }
+    if ($chkAutoSwitchSeat -and $Count -eq 1) {
+        $chkAutoSwitchSeat.IsChecked = $false
+        $chkAutoSwitchSeat.IsEnabled = $false
+    } elseif ($chkAutoSwitchSeat -and (Test-ActiveClientIsLead)) {
+        $chkAutoSwitchSeat.IsEnabled = $true
+    }
+}
+
+function Set-SelectedAiCount {
+    param([int]$Count)
+    $clamped = [Math]::Max(1, [Math]::Min(4, $Count))
+    if ($cbAiCount) {
+        $prev = $script:SuppressAiCountChange
+        $script:SuppressAiCountChange = $true
+        try {
+            for ($i = 0; $i -lt $cbAiCount.Items.Count; $i++) {
+                if ([string]$cbAiCount.Items[$i].Content -eq [string]$clamped) {
+                    $cbAiCount.SelectedIndex = $i
+                    break
+                }
+            }
+        } finally {
+            $script:SuppressAiCountChange = $prev
+        }
+    }
+    if ($script:ClientConfig) {
+        $script:ClientConfig | Add-Member -NotePropertyName "aiCount" -NotePropertyValue $clamped -Force
+    }
+    Update-AiSeatVisibility -Count $clamped
+}
+
+if ($cbAiCount) {
+    $cbAiCount.add_SelectionChanged({
+        if ($script:SuppressAiCountChange) { return }
+        $cnt = Get-SelectedAiCount
+        if ($script:ClientConfig) {
+            $script:ClientConfig | Add-Member -NotePropertyName "aiCount" -NotePropertyValue $cnt -Force
+        }
+        Update-AiSeatVisibility -Count $cnt
+        Update-SeatClientLabels
+        Check-Safety
+        if (-not $script:SuppressFormDirty) { $script:FormDirty = $true }
+    })
 }
 
 $script:CodexAlertTimer = $null
@@ -2676,15 +2964,24 @@ function Update-PromptButtonsLockState {
 function Update-SeatClientLabels {
     $s1 = Get-Seat1Client
     $s2 = Get-Seat2Client
+    $s3 = Get-SeatClientBySlot -Slot 3
+    $s4 = Get-SeatClientBySlot -Slot 4
     
     if ($lblSeat1Role) { $lblSeat1Role.Text = "$s1 Role" }
     if ($lblSeat2Role) { $lblSeat2Role.Text = "$s2 Role" }
+    if ($lblSeat3Role) { $lblSeat3Role.Text = "$s3 Role" }
+    if ($lblSeat4Role) { $lblSeat4Role.Text = "$s4 Role" }
     
     if ($chkSignCursor) { $chkSignCursor.Content = $s1 }
     if ($chkSignGemini) { $chkSignGemini.Content = $s2 }
+    if ($chkSignSeat3)  { $chkSignSeat3.Content  = $s3 }
+    if ($chkSignSeat4)  { $chkSignSeat4.Content  = $s4 }
     
     if ($cbiKickoffSeat1) { $cbiKickoffSeat1.Content = $s1 }
     if ($cbiKickoffSeat2) { $cbiKickoffSeat2.Content = $s2 }
+    if ($cbiKickoffSeat3) { $cbiKickoffSeat3.Content = $s3 }
+    if ($cbiKickoffSeat4) { $cbiKickoffSeat4.Content = $s4 }
+    Update-AiSeatVisibility
     Update-KickoffButtonTooltips
     
     if (-not $script:DiskScriptIsNewer) {
@@ -2715,7 +3012,7 @@ function Normalize-BoardSeatName {
 
 function Get-BoardSeatsFromFile {
     param([string]$Path)
-    $result = [PSCustomObject]@{ Seat1 = ""; Seat2 = "" }
+    $result = [PSCustomObject]@{ Seat1 = ""; Seat2 = ""; Seat3 = ""; Seat4 = ""; Count = 0 }
     if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) { return $result }
     try {
         $raw = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
@@ -2729,10 +3026,13 @@ function Get-BoardSeatsFromFile {
             if ($role -match '^(?:human|co-reviewer|co-lead|reviewer-human)$' -or $who -match '(?i)^Human\s*\d+$' -or $line -match '<!--\s*id:human-\d+\s*-->') { continue }
             $norm = Normalize-BoardSeatName $who
             if ($norm) { [void]$seats.Add($norm) }
-            if ($seats.Count -ge 2) { break }
+            if ($seats.Count -ge 4) { break }
         }
         if ($seats.Count -ge 1) { $result.Seat1 = $seats[0] }
         if ($seats.Count -ge 2) { $result.Seat2 = $seats[1] }
+        if ($seats.Count -ge 3) { $result.Seat3 = $seats[2] }
+        if ($seats.Count -ge 4) { $result.Seat4 = $seats[3] }
+        $result.Count = $seats.Count
     } catch {}
     return $result
 }
@@ -2822,6 +3122,37 @@ function Populate-SeatClientDropdowns {
         $idx2 = $cbSeat2Client.Items.IndexOf($target2)
         if ($idx2 -ge 0) { $cbSeat2Client.SelectedIndex = $idx2 } else { $cbSeat2Client.SelectedIndex = 1 }
     }
+
+    foreach ($extraSlot in @(3, 4)) {
+        $cbExtra = Get-SeatClientCombo -Slot $extraSlot
+        if (-not $cbExtra) { continue }
+        $curExtra = [string]$cbExtra.SelectedItem
+        $cbExtra.Items.Clear()
+        foreach ($p in $profileNames) { [void]$cbExtra.Items.Add($p) }
+        $propName = "seat$extraSlot"
+        $cfgExtra = if ($script:ClientConfig -and $script:ClientConfig.PSObject.Properties[$propName]) { [string]$script:ClientConfig.$propName } else { "" }
+        $defaultExtra = "AI $extraSlot"
+        $targetExtra = if (-not $forceFromBoard -and $curExtra -and $cbExtra.Items.Contains($curExtra)) {
+            $curExtra
+        } elseif ($cfgExtra -and $cbExtra.Items.Contains($cfgExtra)) {
+            $cfgExtra
+        } elseif ($cbExtra.Items.Contains($defaultExtra)) {
+            $defaultExtra
+        } else {
+            [string]$profileNames[0]
+        }
+        $idxExtra = $cbExtra.Items.IndexOf($targetExtra)
+        if ($idxExtra -ge 0) { $cbExtra.SelectedIndex = $idxExtra } else { $cbExtra.SelectedIndex = 0 }
+    }
+
+    $initAiCount = 2
+    if ($script:ClientConfig -and $script:ClientConfig.PSObject.Properties['aiCount']) {
+        $parsedAi = 0
+        if ([int]::TryParse([string]$script:ClientConfig.aiCount, [ref]$parsedAi) -and $parsedAi -ge 1 -and $parsedAi -le 4) {
+            $initAiCount = $parsedAi
+        }
+    }
+    Set-SelectedAiCount -Count $initAiCount
 
     Update-SeatClientLabels
 }
@@ -3112,6 +3443,22 @@ if ($cbSeat1Client) {
 
 if ($cbSeat2Client) {
     $cbSeat2Client.add_SelectionChanged({
+        Update-SeatClientLabels
+        Save-ClientConfiguration
+        Mark-FormDirty
+    })
+}
+
+if ($cbSeat3Client) {
+    $cbSeat3Client.add_SelectionChanged({
+        Update-SeatClientLabels
+        Save-ClientConfiguration
+        Mark-FormDirty
+    })
+}
+
+if ($cbSeat4Client) {
+    $cbSeat4Client.add_SelectionChanged({
         Update-SeatClientLabels
         Save-ClientConfiguration
         Mark-FormDirty
@@ -4651,16 +4998,16 @@ function Test-RequiredSignoffsMet {
         if ($cbH -and $cbH.Visibility -eq [System.Windows.Visibility]::Visible -and -not $cbH.IsChecked) { return $false }
     }
 
-    $seat1 = Get-Seat1Client
-    $seat2 = Get-Seat2Client
-    $need1 = Test-SeatRequired $cbCursorRole $seat1 $chkGateSeat1
-    $need2 = Test-SeatRequired $cbGeminiRole $seat2 $chkGateSeat2
-
-    # L1 and L2 do not skip a seat whose sign-off gate is on.
-    if ($need1 -and $chkSignCursor -and -not $chkSignCursor.IsChecked) { return $false }
-    if ($Mode -eq "L2" -and -not $need2) { return $true }
-
-    if ($need2 -and $chkSignGemini -and -not $chkSignGemini.IsChecked) { return $false }
+    $aiCount = Get-SelectedAiCount
+    for ($slot = 1; $slot -le $aiCount; $slot++) {
+        $seatName = Get-SeatClientBySlot -Slot $slot
+        $roleCb = Get-SeatRoleCombo -Slot $slot
+        $gateCb = Get-SeatGateCheck -Slot $slot
+        $signCb = Get-SeatSignCheck -Slot $slot
+        $need = Test-SeatRequired $roleCb $seatName $gateCb
+        if ($Mode -eq "L2" -and $slot -gt 1 -and -not $need) { continue }
+        if ($need -and $signCb -and -not $signCb.IsChecked) { return $false }
+    }
     return $true
 }
 
@@ -4921,34 +5268,29 @@ function Get-ActiveTurn {
         return $script:ActiveTurnOverride
     }
 
-    # 4. Check active agents
-    $cRole = Get-ComboRoleText $cbCursorRole
-    if (-not $cRole) { $cRole = "idle" }
-    $gRole = Get-ComboRoleText $cbGeminiRole
-    if (-not $gRole) { $gRole = "idle" }
-
-    # Prefer implementer turn first
-    if ($cRole -eq "implement" -and -not $signCursor) {
-        $badgeTurn.Background = [System.Windows.Media.Brushes]::DarkCyan
-        $txtActiveTurn.Foreground = [System.Windows.Media.Brushes]::White
-        return ("$s1 (implement)")
+    # 4. Check active agents (seats 1..aiCount)
+    $aiCountTurn = Get-SelectedAiCount
+    $firstActiveTurn = $null
+    for ($slot = 1; $slot -le $aiCountTurn; $slot++) {
+        $rCb = Get-SeatRoleCombo -Slot $slot
+        $sCb = Get-SeatSignCheck -Slot $slot
+        $sName = Get-SeatClientBySlot -Slot $slot
+        $sRole = Get-ComboRoleText $rCb
+        if (-not $sRole) { $sRole = "idle" }
+        $sSigned = if ($sCb) { [bool]$sCb.IsChecked } else { $false }
+        if ($sRole -eq "implement" -and -not $sSigned) {
+            $badgeTurn.Background = if ($slot % 2 -eq 0) { [System.Windows.Media.Brushes]::DarkBlue } else { [System.Windows.Media.Brushes]::DarkCyan }
+            $txtActiveTurn.Foreground = [System.Windows.Media.Brushes]::White
+            return ("$sName (implement)")
+        }
+        if ($null -eq $firstActiveTurn -and $sRole -ne "idle" -and $sRole -ne "none" -and -not $sSigned) {
+            $firstActiveTurn = [PSCustomObject]@{ Slot = $slot; Name = $sName; Role = $sRole }
+        }
     }
-    if ($gRole -eq "implement" -and -not $signGemini) {
-        $badgeTurn.Background = [System.Windows.Media.Brushes]::DarkBlue
+    if ($null -ne $firstActiveTurn) {
+        $badgeTurn.Background = if ($firstActiveTurn.Slot % 2 -eq 0) { [System.Windows.Media.Brushes]::DarkBlue } else { [System.Windows.Media.Brushes]::DarkCyan }
         $txtActiveTurn.Foreground = [System.Windows.Media.Brushes]::White
-        return ("$s2 (implement)")
-    }
-
-    # Active non-idle agents
-    if ($cRole -ne "idle" -and -not $signCursor) {
-        $badgeTurn.Background = [System.Windows.Media.Brushes]::DarkCyan
-        $txtActiveTurn.Foreground = [System.Windows.Media.Brushes]::White
-        return ("$s1 (" + $cRole + ")")
-    }
-    if ($gRole -ne "idle" -and -not $signGemini) {
-        $badgeTurn.Background = [System.Windows.Media.Brushes]::DarkBlue
-        $txtActiveTurn.Foreground = [System.Windows.Media.Brushes]::White
-        return ("$s2 (" + $gRole + ")")
+        return ("$($firstActiveTurn.Name) ($($firstActiveTurn.Role))")
     }
 
     # 5. Neither agent active or both signed off -> Waiting on human
@@ -4969,14 +5311,7 @@ function Update-UiActiveTurn {
     $txtActiveTurn.Text = Get-ActiveTurn
     if ($btnCloseProject) {
         $phaseForClose = Get-PhaseString
-        $s1 = Get-Seat1Client
-        $s2 = Get-Seat2Client
-        $need1 = Test-SeatRequired $cbCursorRole $s1 $chkGateSeat1
-        $need2 = Test-SeatRequired $cbGeminiRole $s2 $chkGateSeat2
-        $signHuman = if ($chkSignHuman) { [bool]$chkSignHuman.IsChecked } else { $false }
-        $signCursor = if ($chkSignCursor) { [bool]$chkSignCursor.IsChecked } else { $false }
-        $signGemini = if ($chkSignGemini) { [bool]$chkSignGemini.IsChecked } else { $false }
-        $isSigned = $signHuman -and ((-not $need1) -or $signCursor) -and ((-not $need2) -or $signGemini)
+        $isSigned = Test-RequiredSignoffsMet -Mode "L3"
         if (($phaseForClose -eq "debrief" -or $phaseForClose -eq "ready" -or $phaseForClose -eq "closed") -and $isSigned) {
             $btnCloseProject.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#A6E3A1")
             $btnCloseProject.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#11111B")
@@ -4997,11 +5332,17 @@ function Get-ComboRoleText {
 }
 
 function Test-DualImplementBlocked {
-    $r1 = Get-NormalizedRole (Get-ComboRoleText $cbCursorRole)
-    $r2 = Get-NormalizedRole (Get-ComboRoleText $cbGeminiRole)
-    if ($r1 -eq "implement" -and $r2 -eq "implement") {
+    $aiCount = Get-SelectedAiCount
+    $implSeats = @()
+    for ($slot = 1; $slot -le $aiCount; $slot++) {
+        $roleCb = Get-SeatRoleCombo -Slot $slot
+        if ((Get-NormalizedRole (Get-ComboRoleText $roleCb)) -eq "implement") {
+            $implSeats += (Get-SeatClientBySlot -Slot $slot)
+        }
+    }
+    if ($implSeats.Count -gt 1) {
         if ($txtStatus) {
-            $txtStatus.Text = "🛑 Refused: Dual implement seats forbidden. Change one seat role before prompting."
+            $txtStatus.Text = "🛑 Refused: Dual implement seats forbidden ($($implSeats -join ', ')). Change roles so only one active seat implements."
         }
         return $true
     }
@@ -5009,13 +5350,18 @@ function Test-DualImplementBlocked {
 }
 
 function Check-Safety {
-    $cursor = Get-NormalizedRole (Get-ComboRoleText $cbCursorRole)
-    $gemini = Get-NormalizedRole (Get-ComboRoleText $cbGeminiRole)
-    if ($cursor -eq "implement") { $script:LastImplementerSeat = Get-Seat1Client }
-    elseif ($gemini -eq "implement") { $script:LastImplementerSeat = Get-Seat2Client }
+    $aiCount = Get-SelectedAiCount
+    $implSeats = @()
+    for ($slot = 1; $slot -le $aiCount; $slot++) {
+        $roleCb = Get-SeatRoleCombo -Slot $slot
+        if ((Get-NormalizedRole (Get-ComboRoleText $roleCb)) -eq "implement") {
+            $implSeats += (Get-SeatClientBySlot -Slot $slot)
+        }
+    }
+    if ($implSeats.Count -eq 1) { $script:LastImplementerSeat = $implSeats[0] }
 
-    if ($cursor -eq "implement" -and $gemini -eq "implement") {
-        $txtSafetyWarning.Text = "🛑 SAFETY VIOLATION: Dual implement seats forbidden! Prompt dispatch is blocked."
+    if ($implSeats.Count -gt 1) {
+        $txtSafetyWarning.Text = "🛑 SAFETY VIOLATION: Multiple implement seats forbidden ($($implSeats -join ', '))! Prompt dispatch is blocked."
         $txtSafetyWarning.Foreground = [System.Windows.Media.Brushes]::Salmon
     } elseif ($script:LastCodexTargeted) {
         $txtSafetyWarning.Text = "⚠️ New Chat unavailable for Codex: manually open a new chat in the Codex app."
@@ -5083,6 +5429,32 @@ $cbGeminiRole.add_SelectionChanged({
     if (-not $script:SuppressFormDirty) { Save-ClientConfiguration }
     Mark-FormDirty
 })
+
+if ($cbSeat3Role) {
+    $cbSeat3Role.add_SelectionChanged({
+        $newR3 = if ($cbSeat3Role.SelectedItem -and $cbSeat3Role.SelectedItem.Content) { [string]$cbSeat3Role.SelectedItem.Content } else { [string]$cbSeat3Role.Text }
+        if (Test-RoleNone $newR3) {
+            if ($chkSignSeat3) { $chkSignSeat3.IsChecked = $false }
+            if ($chkGateSeat3) { $chkGateSeat3.IsChecked = $false }
+        }
+        Check-Safety
+        if (-not $script:SuppressFormDirty) { Save-ClientConfiguration }
+        Mark-FormDirty
+    })
+}
+
+if ($cbSeat4Role) {
+    $cbSeat4Role.add_SelectionChanged({
+        $newR4 = if ($cbSeat4Role.SelectedItem -and $cbSeat4Role.SelectedItem.Content) { [string]$cbSeat4Role.SelectedItem.Content } else { [string]$cbSeat4Role.Text }
+        if (Test-RoleNone $newR4) {
+            if ($chkSignSeat4) { $chkSignSeat4.IsChecked = $false }
+            if ($chkGateSeat4) { $chkGateSeat4.IsChecked = $false }
+        }
+        Check-Safety
+        if (-not $script:SuppressFormDirty) { Save-ClientConfiguration }
+        Mark-FormDirty
+    })
+}
 function Clear-SignoffBoxesForPhaseChange {
     $script:SuppressPhaseAutoAdvance = $true
     $script:SuppressAutoAdvanceLatchReset = $true
@@ -6248,6 +6620,30 @@ function Sync-SignoffCheckboxes {
     } elseif ($gCleared) {
         $chkSignGemini.IsChecked = $false
     }
+    }
+
+    # 4. Seats 3 & 4 (when active)
+    $aiCountSync = Get-SelectedAiCount
+    foreach ($exSlot in @(3, 4)) {
+        if ($aiCountSync -lt $exSlot) { continue }
+        $exName = Get-SeatClientBySlot -Slot $exSlot
+        $exRoleCb = Get-SeatRoleCombo -Slot $exSlot
+        $exSignCb = Get-SeatSignCheck -Slot $exSlot
+        $exGateCb = Get-SeatGateCheck -Slot $exSlot
+        if (-not $exSignCb -or -not $exRoleCb) { continue }
+        if (Test-RoleNone $exRoleCb.Text) {
+            $exSignCb.IsChecked = $false
+            if ($exGateCb) { $exGateCb.IsChecked = $false }
+            continue
+        }
+        $exEsc = [regex]::Escape($exName)
+        $exCleared = $raw -match ('(?m)\|\s*\*\*' + $exEsc + '\*\*\s*\|\s*`[^`]*`\s*\|\s*Active\s*\|\s*\[\s\]')
+        $exTable = $raw -match ('(?m)\|\s*\*\*' + $exEsc + '\*\*\s*\|\s*`[^`]*`\s*\|\s*Active\s*\|\s*\[x\]')
+        if ($exTable) {
+            $exSignCb.IsChecked = $true
+        } elseif ($exCleared) {
+            $exSignCb.IsChecked = $false
+        }
     }
 }
 
@@ -7683,6 +8079,7 @@ function Get-ClientIdentityControlPolicy {
         btnSubmitNoteItem      = 'lead_only'
         btnSubmitObjectiveItem = 'lead_only'
         btnUpdateController    = 'lead_only'
+        cbAiCount              = 'lead_only'
         cbAutoStepMode         = 'lead_only'
         cbCursorRole           = 'lead_only'
         cbGeminiRole           = 'lead_only'
@@ -7693,14 +8090,22 @@ function Get-ClientIdentityControlPolicy {
         cbPresets              = 'lead_only'
         cbSeat1Client          = 'lead_only'
         cbSeat2Client          = 'lead_only'
+        cbSeat3Client          = 'lead_only'
+        cbSeat3Role            = 'lead_only'
+        cbSeat4Client          = 'lead_only'
+        cbSeat4Role            = 'lead_only'
         chkAutoSwitchSeat      = 'lead_only'
         chkDryRunKickoff       = 'lead_only'
         chkGateSeat1           = 'lead_only'
         chkGateSeat2           = 'lead_only'
+        chkGateSeat3           = 'lead_only'
+        chkGateSeat4           = 'lead_only'
         chkNewChatKickoff      = 'lead_only'
         chkSignCursor          = 'lead_only'
         chkSignGemini          = 'lead_only'
         chkSignHuman           = 'lead_only'
+        chkSignSeat3           = 'lead_only'
+        chkSignSeat4           = 'lead_only'
         rbGo                   = 'lead_only'
         txtAlignment           = 'lead_only'
         txtBugs                = 'lead_only'
@@ -7755,9 +8160,9 @@ function Apply-ClientIdentityUiState {
     $kickoffTargetTag = "Both"
     if ($cbKickoffTarget -and $cbKickoffTarget.SelectedItem) {
         $candidateTag = [string]$cbKickoffTarget.SelectedItem.Tag
-        if ($candidateTag -in @('Both', 'Seat1', 'Seat2')) { $kickoffTargetTag = $candidateTag }
+        if ($candidateTag -in @('Both', 'All', 'Seat1', 'Seat2', 'Seat3', 'Seat4')) { $kickoffTargetTag = $candidateTag }
     }
-    $codexTargeted = Test-CodexNewChatTargeted -Seat1 (Get-Seat1Client) -Seat2 (Get-Seat2Client) -Target $kickoffTargetTag
+    $codexTargeted = Test-CodexNewChatTargeted -Seat1 (Get-Seat1Client) -Seat2 (Get-Seat2Client) -Seat3 (Get-SeatClientBySlot -Slot 3) -Seat4 (Get-SeatClientBySlot -Slot 4) -AiCount (Get-SelectedAiCount) -Target $kickoffTargetTag
     $relaunchBlocked = Test-RelaunchScriptLocked
     # Default-deny: compute the effective desired state (identity grant AND any feature lock), then assign ONLY when it differs.
     foreach ($name in $inventory) {
@@ -9609,9 +10014,52 @@ function Save-BlackboardContent {
         ("| " + $humanLabel + " | " + $q + "lead" + $q + " | Active | " + $signHuman + " |" + $leadMetaSuffix)
         )
         if ($extraHumanRows.Count -gt 0) { $outLines += $extraHumanRows }
+        $aiCountSave = Get-SelectedAiCount
+        $outLines += ("| " + $agent1Label + " | " + $q + $cursorRole + $q + " | Active | " + $signCursor + " |")
+        if ($aiCountSave -ge 2) {
+            $outLines += ("| " + $agent2Label + " | " + $q + $geminiRole + $q + " | Active | " + $signGemini + " |")
+        }
+        $extraAiPads = @()
+        $emittedSeats = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        [void]$emittedSeats.Add($s1)
+        if ($aiCountSave -ge 2) { [void]$emittedSeats.Add($s2) }
+        foreach ($extraSlot in @(3, 4)) {
+            $exName = Get-SeatClientBySlot -Slot $extraSlot
+            if ([string]::IsNullOrWhiteSpace($exName) -or $emittedSeats.Contains($exName)) { continue }
+            $exRoleCb = Get-SeatRoleCombo -Slot $extraSlot
+            $exSignCb = Get-SeatSignCheck -Slot $extraSlot
+            $exRole = if ($exRoleCb -and $exRoleCb.Text) { [string]$exRoleCb.Text } else { "idle" }
+            $exSign = if ($clearScratchpads) { "[ ]" } elseif ($exSignCb -and $exSignCb.IsChecked) { "[x]" } else { "[ ]" }
+            if ($aiCountSave -ge $extraSlot) {
+                $outLines += ("| **" + $exName + "** | " + $q + $exRole + $q + " | Active | " + $exSign + " |")
+            }
+            $exHeadEsc = [regex]::Escape("### $exName Scratchpad")
+            if ($clearScratchpads -and $aiCountSave -ge $extraSlot) {
+                $extraAiPads += ""
+                $extraAiPads += ("### $exName Scratchpad")
+                $extraAiPads += ("- ($exName updates here)")
+                [void]$emittedSeats.Add($exName)
+            } elseif (-not $clearScratchpads -and $diskForAlign -match "(?ms)^$exHeadEsc\s*\r?\n(.*?)(?=\r?\n###\s|\z)") {
+                # Non-destructive: preserve seat 3/4 scratchpad text even when aiCount is lowered.
+                $extraAiPads += ""
+                $extraAiPads += ("### $exName Scratchpad")
+                $extraAiPads += $Matches[1].TrimEnd("`r", "`n")
+                [void]$emittedSeats.Add($exName)
+            } elseif ($aiCountSave -ge $extraSlot) {
+                $extraAiPads += ""
+                $extraAiPads += ("### $exName Scratchpad")
+                $extraAiPads += ("- ($exName updates here)")
+                [void]$emittedSeats.Add($exName)
+            }
+        }
+        # Also preserve seat 2 scratchpad non-destructively when aiCount == 1
+        $emitSeat2Pad = $true
+        if ($aiCountSave -lt 2) {
+            if ($clearScratchpads -or ($geminiScratchpad -eq "- ($s2 updates here)" -or [string]::IsNullOrWhiteSpace($geminiScratchpad))) {
+                $emitSeat2Pad = $false
+            }
+        }
         $outLines += @(
-        ("| " + $agent1Label + " | " + $q + $cursorRole + $q + " | Active | " + $signCursor + " |"),
-        ("| " + $agent2Label + " | " + $q + $geminiRole + $q + " | Active | " + $signGemini + " |"),
         "",
         "> [!NOTE]",
         ("> **Safety Guard**: Only ONE agent may hold the " + $q + "implement" + $q + " role at any time. When one implements, the other must be " + $q + "review" + $q + ", " + $q + "advise" + $q + ", or " + $q + "idle" + $q + "."),
@@ -9642,11 +10090,16 @@ function Save-BlackboardContent {
         $humanNotes,
         "",
         $agent1Header,
-        $cursorScratchpad,
-        "",
-        $agent2Header,
-        $geminiScratchpad
+        $cursorScratchpad
         )
+        if ($emitSeat2Pad) {
+            $outLines += @(
+            "",
+            $agent2Header,
+            $geminiScratchpad
+            )
+        }
+        if ($extraAiPads.Count -gt 0) { $outLines += $extraAiPads }
         if ($extraHumanPads.Count -gt 0) { $outLines += $extraHumanPads }
         $outLines
     }
@@ -10570,10 +11023,13 @@ if ($btnApplyPreset) {
 # Kickoff Prompt Target & Button Handlers
 function Step-KickoffAutoSwitch {
     if (-not $chkAutoSwitchSeat -or -not $chkAutoSwitchSeat.IsChecked -or -not $cbKickoffTarget) { return }
-    if ($cbKickoffTarget.SelectedIndex -eq 0) {
-        $cbKickoffTarget.SelectedIndex = 1
-    } elseif ($cbKickoffTarget.SelectedIndex -eq 1) {
-        $cbKickoffTarget.SelectedIndex = 0
+    $aiCount = Get-SelectedAiCount
+    if ($aiCount -le 1) { return }
+    $curTag = if ($cbKickoffTarget.SelectedItem -and $cbKickoffTarget.SelectedItem.Tag) { [string]$cbKickoffTarget.SelectedItem.Tag } else { "" }
+    if ($curTag -eq "Both" -or $curTag -eq "All") { return }
+    $curIdx = $cbKickoffTarget.SelectedIndex
+    if ($curIdx -ge 0 -and $curIdx -lt $aiCount) {
+        $cbKickoffTarget.SelectedIndex = ($curIdx + 1) % $aiCount
     }
 }
 
@@ -10586,57 +11042,47 @@ function Invoke-CopyKickoffPrompt {
     if (Test-DualImplementBlocked) { return }
     try {
         Save-BlackboardContent
-        $s1 = Get-Seat1Client
-        $s2 = Get-Seat2Client
+        $aiCount = Get-SelectedAiCount
         $target = if ($cbKickoffTarget -and $cbKickoffTarget.SelectedItem) {
             $item = $cbKickoffTarget.SelectedItem
             if ($item.Tag) { [string]$item.Tag } else { [string]$item.Content }
         } else { "Both" }
 
-        switch -Regex ($target) {
-            "Seat1" {
-                if (Test-RoleNone $cbCursorRole.Text) {
-                    $txtStatus.Text = "Seat 1 role is none. No kickoff."
-                    return
-                }
-                $kPrompt = Get-KickoffPromptForAgent -agentName $s1 -role $cbCursorRole.Text -seatId "seat1"
-                Safe-SetClipboard $kPrompt
-                Add-SeatStat -seat $s1 -field "promptsCopied"
-                $txtStatus.Text = "📋 Copied $s1 Kickoff Prompt (" + $cbCursorRole.Text + ") to clipboard."
-                Step-KickoffAutoSwitch
+        if ($target -match '^Seat([1-4])$') {
+            $slot = [int]$Matches[1]
+            if ($slot -gt $aiCount) {
+                $txtStatus.Text = "Seat $slot is inactive (aiCount=$aiCount). No kickoff."
+                return
             }
-            "Seat2" {
-                if (Test-RoleNone $cbGeminiRole.Text) {
-                    $txtStatus.Text = "Seat 2 role is none. No kickoff."
-                    return
-                }
-                $kPrompt = Get-KickoffPromptForAgent -agentName $s2 -role $cbGeminiRole.Text -seatId "seat2"
-                Safe-SetClipboard $kPrompt
-                Add-SeatStat -seat $s2 -field "promptsCopied"
-                $txtStatus.Text = "📋 Copied $s2 Kickoff Prompt (" + $cbGeminiRole.Text + ") to clipboard."
-                Step-KickoffAutoSwitch
+            $sName = Get-SeatClientBySlot -Slot $slot
+            $sRoleCb = Get-SeatRoleCombo -Slot $slot
+            $sRole = if ($sRoleCb) { [string]$sRoleCb.Text } else { "idle" }
+            if (Test-RoleNone $sRole) {
+                $txtStatus.Text = "Seat $slot role is none. No kickoff."
+                return
             }
-            default {
-                $skip1 = Test-RoleNone $cbCursorRole.Text
-                $skip2 = Test-RoleNone $cbGeminiRole.Text
-                if ($skip1 -and $skip2) {
-                    $txtStatus.Text = "Both AI seats are none. No kickoff."
-                    return
-                }
-                $parts = @()
-                if (-not $skip1) {
-                    $pAgent1 = Get-KickoffPromptForAgent -agentName $s1 -role $cbCursorRole.Text -seatId "seat1"
-                    $parts += "=== [$($s1.ToUpper()) KICKOFF PROMPT] ===" + [Environment]::NewLine + $pAgent1
-                    Add-SeatStat -seat $s1 -field "promptsCopied"
-                }
-                if (-not $skip2) {
-                    $pAgent2 = Get-KickoffPromptForAgent -agentName $s2 -role $cbGeminiRole.Text -seatId "seat2"
-                    $parts += "=== [$($s2.ToUpper()) KICKOFF PROMPT] ===" + [Environment]::NewLine + $pAgent2
-                    Add-SeatStat -seat $s2 -field "promptsCopied"
-                }
-                Safe-SetClipboard ($parts -join ([Environment]::NewLine + [Environment]::NewLine))
-                $txtStatus.Text = "Copied kickoff for occupied seats only."
+            $kPrompt = Get-KickoffPromptForAgent -agentName $sName -role $sRole -seatId "seat$slot"
+            Safe-SetClipboard $kPrompt
+            Add-SeatStat -seat $sName -field "promptsCopied"
+            $txtStatus.Text = "📋 Copied $sName Kickoff Prompt ($sRole) to clipboard."
+            Step-KickoffAutoSwitch
+        } else {
+            $parts = @()
+            for ($slot = 1; $slot -le $aiCount; $slot++) {
+                $sName = Get-SeatClientBySlot -Slot $slot
+                $sRoleCb = Get-SeatRoleCombo -Slot $slot
+                $sRole = if ($sRoleCb) { [string]$sRoleCb.Text } else { "idle" }
+                if (Test-RoleNone $sRole) { continue }
+                $pAgent = Get-KickoffPromptForAgent -agentName $sName -role $sRole -seatId "seat$slot"
+                $parts += "=== [$($sName.ToUpper()) KICKOFF PROMPT] ===" + [Environment]::NewLine + $pAgent
+                Add-SeatStat -seat $sName -field "promptsCopied"
             }
+            if ($parts.Count -eq 0) {
+                $txtStatus.Text = "All active AI seats are none. No kickoff."
+                return
+            }
+            Safe-SetClipboard ($parts -join ([Environment]::NewLine + [Environment]::NewLine))
+            $txtStatus.Text = "Copied kickoff for occupied seats only."
         }
     } catch { $txtStatus.Text = "Error copying kickoff prompt: $_" }
 }
@@ -11310,6 +11756,26 @@ function Load-BlackboardIntoUI {
                         }
                     }
                 }
+                foreach ($exSlot in @(3, 4)) {
+                    $exRoleCb = Get-SeatRoleCombo -Slot $exSlot
+                    if (-not $exRoleCb) { continue }
+                    $exName = Get-SeatClientBySlot -Slot $exSlot
+                    $exEsc = [regex]::Escape($exName)
+                    $exRoleVal = ""
+                    if ($raw -match ('(?m)\|\s*\*\*' + $exEsc + '\*\*\s*\|\s*`([^`]+)`')) {
+                        $exRoleVal = $matches[1].Trim()
+                    } elseif ($script:ClientConfig -and $script:ClientConfig.PSObject.Properties["role$exSlot"]) {
+                        $exRoleVal = [string]$script:ClientConfig."role$exSlot"
+                    }
+                    if ($exRoleVal) {
+                        for ($i = 0; $i -lt $exRoleCb.Items.Count; $i++) {
+                            if ($exRoleCb.Items[$i].Content -eq $exRoleVal) {
+                                $exRoleCb.SelectedIndex = $i
+                                break
+                            }
+                        }
+                    }
+                }
                 if ((Get-PhaseString) -eq "pitch") { Ensure-PitchSeatsAdvise }
             }
             
@@ -11517,6 +11983,11 @@ function Invoke-HeadlessUiTest {
     try { [System.IO.File]::WriteAllText($log, "") } catch {}
     function Add-Fail([string]$msg) { [void]$fails.Add($msg); Add-Content $log "FAIL $msg"; Write-Output "FAIL $msg" }
     function Add-Pass([string]$msg) { Add-Content $log "PASS $msg"; Write-Output "PASS $msg" }
+
+    # Pin baseline aiCount = 2 for legacy two-seat assertions (HUM39 tests 1/2/3/4 explicitly).
+    $prevBaselineDirty = $script:SuppressFormDirty
+    $script:SuppressFormDirty = $true
+    try { Set-SelectedAiCount -Count 2 } finally { $script:SuppressFormDirty = $prevBaselineDirty }
 
     $joined = Join-TextWithSeparator -existing "A" -addition "B"
     if ($joined -match '(?m)^---\s*$') {
@@ -13025,9 +13496,9 @@ function Invoke-HeadlessUiTest {
         if ($cbKickoffTarget.SelectedIndex -ne 1) { Add-Fail "AutoSwitch did not switch 0 -> 1" } else { Add-Pass "AUTOSWITCH_0_TO_1" }
         Step-KickoffAutoSwitch
         if ($cbKickoffTarget.SelectedIndex -ne 0) { Add-Fail "AutoSwitch did not switch 1 -> 0" } else { Add-Pass "AUTOSWITCH_1_TO_0" }
-        $cbKickoffTarget.SelectedIndex = 2
+        $cbKickoffTarget.SelectedIndex = 4
         Step-KickoffAutoSwitch
-        if ($cbKickoffTarget.SelectedIndex -ne 2) { Add-Fail "AutoSwitch modified Both (2)" } else { Add-Pass "AUTOSWITCH_BOTH_UNCHANGED" }
+        if ($cbKickoffTarget.SelectedIndex -ne 4) { Add-Fail "AutoSwitch modified Both (4)" } else { Add-Pass "AUTOSWITCH_BOTH_UNCHANGED" }
 
         # Reconcile Auto Step Assert
         Set-AutoStepMode "L3"
@@ -15228,6 +15699,130 @@ DS-PAD-UNCHANGED
         $txtStatus.Text = $origH34Status
         Set-Phase $origH34Phase
         if (Test-Path -LiteralPath $hum34Dir) { Remove-Item -LiteralPath $hum34Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # --- HUM39: 1-4 AI seat count selector, visibility, safety guard, sign-off gate, non-destructive save ---
+    $hum39Dir = Join-Path ([System.IO.Path]::GetTempPath()) ("hum39-" + [System.Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $hum39Dir -Force | Out-Null
+    $origH39AiCount = Get-SelectedAiCount
+    $origH39Board = $script:BlackboardPath
+    $origH39R1 = $cbCursorRole.SelectedIndex
+    $origH39R2 = $cbGeminiRole.SelectedIndex
+    $origH39R3 = if ($cbSeat3Role) { $cbSeat3Role.SelectedIndex } else { 5 }
+    $origH39R4 = if ($cbSeat4Role) { $cbSeat4Role.SelectedIndex } else { 5 }
+    $origH39SH = $chkSignHuman.IsChecked
+    $origH39S1 = $chkSignCursor.IsChecked
+    $origH39S2 = $chkSignGemini.IsChecked
+    $origH39S3 = if ($chkSignSeat3) { $chkSignSeat3.IsChecked } else { $false }
+    $origH39S4 = if ($chkSignSeat4) { $chkSignSeat4.IsChecked } else { $false }
+    $origH39G1 = $chkGateSeat1.IsChecked
+    $origH39G2 = $chkGateSeat2.IsChecked
+    $origH39G3 = if ($chkGateSeat3) { $chkGateSeat3.IsChecked } else { $true }
+    $origH39G4 = if ($chkGateSeat4) { $chkGateSeat4.IsChecked } else { $true }
+    $origH39AutoSw = if ($chkAutoSwitchSeat) { $chkAutoSwitchSeat.IsChecked } else { $false }
+    $origH39AutoSwEn = if ($chkAutoSwitchSeat) { $chkAutoSwitchSeat.IsEnabled } else { $true }
+    $origH39KtIdx = if ($cbKickoffTarget) { $cbKickoffTarget.SelectedIndex } else { 4 }
+    $origH39CfgAi = if ($script:ClientConfig -and $script:ClientConfig.PSObject.Properties['aiCount']) { $script:ClientConfig.aiCount } else { 2 }
+    $origH39SuppressDirty = $script:SuppressFormDirty
+    $origH39ClientsPath = $script:ClientsConfigPath
+    $script:SuppressFormDirty = $true
+    $script:ClientsConfigPath = Join-Path $hum39Dir "isolated-clients.json"
+    try {
+        # (1) Default missing aiCount = 2
+        $legacyCfgPath = Join-Path $hum39Dir "legacy-clients.json"
+        [System.IO.File]::WriteAllText($legacyCfgPath, '{"seat1":"AI 1","seat2":"AI 2","profiles":{"AI 1":{"process":""},"AI 2":{"process":""}}}', [System.Text.Encoding]::UTF8)
+        $origH39Clients = $script:ClientsConfigPath
+        $script:ClientsConfigPath = $legacyCfgPath
+        try {
+            $loadedLegacy = Get-ClientConfiguration
+            $defOk = ([int]$loadedLegacy.aiCount -eq 2) -and ($loadedLegacy.profiles.PSObject.Properties['AI 3'] -ne $null) -and ($loadedLegacy.profiles.PSObject.Properties['AI 4'] -ne $null)
+        } finally {
+            $script:ClientsConfigPath = $origH39Clients
+        }
+
+        # (2) Visibility & AutoSwitch for counts 1, 2, 3, 4
+        $vis = [System.Windows.Visibility]::Visible
+        $col = [System.Windows.Visibility]::Collapsed
+        Set-SelectedAiCount -Count 1
+        $v1Ok = ($panelSeat2Role.Visibility -eq $col) -and ($panelSeat3Role.Visibility -eq $col) -and ($panelSeat4Role.Visibility -eq $col) -and (-not $chkAutoSwitchSeat.IsEnabled) -and ($cbiKickoffBoth.Visibility -eq $col)
+        Set-SelectedAiCount -Count 2
+        $v2Ok = ($panelSeat2Role.Visibility -eq $vis) -and ($panelSeat3Role.Visibility -eq $col) -and ($panelSeat4Role.Visibility -eq $col) -and ($cbiKickoffBoth.Content -eq "Both")
+        Set-SelectedAiCount -Count 3
+        $v3Ok = ($panelSeat2Role.Visibility -eq $vis) -and ($panelSeat3Role.Visibility -eq $vis) -and ($panelSeat4Role.Visibility -eq $col) -and ($cbiKickoffBoth.Content -eq "All (3)")
+        Set-SelectedAiCount -Count 4
+        $v4Ok = ($panelSeat2Role.Visibility -eq $vis) -and ($panelSeat3Role.Visibility -eq $vis) -and ($panelSeat4Role.Visibility -eq $vis) -and ($cbiKickoffBoth.Content -eq "All (4)")
+
+        # (3) Single-implement guard across all 4 active seats
+        Set-ComboToRole $cbCursorRole "implement"
+        Set-ComboToRole $cbGeminiRole "review"
+        Set-ComboToRole $cbSeat3Role "advise"
+        Set-ComboToRole $cbSeat4Role "implement"
+        $dualBlockedAt4 = (Test-DualImplementBlocked)
+        Set-SelectedAiCount -Count 2
+        $notBlockedAt2 = -not (Test-DualImplementBlocked)
+        Set-SelectedAiCount -Count 4
+        Set-ComboToRole $cbSeat4Role "idle"
+        $singleOkAt4 = -not (Test-DualImplementBlocked)
+
+        # (4) Sign-off gate requires all active gated seats
+        $chkGateSeat1.IsChecked = $true; $chkGateSeat2.IsChecked = $true
+        $chkGateSeat3.IsChecked = $true; $chkGateSeat4.IsChecked = $true
+        $chkSignHuman.IsChecked = $true; $chkSignCursor.IsChecked = $true; $chkSignGemini.IsChecked = $true
+        $chkSignSeat3.IsChecked = $true; $chkSignSeat4.IsChecked = $false
+        $gateBlocksSeat4 = -not (Test-RequiredSignoffsMet -Mode "L3")
+        Set-SelectedAiCount -Count 3
+        $gatePassesAt3 = (Test-RequiredSignoffsMet -Mode "L3")
+        Set-SelectedAiCount -Count 4
+        $chkSignSeat4.IsChecked = $true
+        $gatePassesAt4 = (Test-RequiredSignoffsMet -Mode "L3")
+
+        # (5) Save emits 4 seats, lowering to 2 preserves seat 3/4 scratchpad text non-destructively
+        $h39Board = Join-Path $hum39Dir "blackboard.md"
+        $script:BlackboardPath = $h39Board
+        Save-BlackboardContent -customPath $h39Board -clearScratchpads | Out-Null
+        $raw4 = [System.IO.File]::ReadAllText($h39Board, [System.Text.Encoding]::UTF8)
+        $s3Name = Get-SeatClientBySlot -Slot 3
+        $s4Name = Get-SeatClientBySlot -Slot 4
+        $emit4Ok = ($raw4 -match [regex]::Escape("| **$s3Name** |")) -and ($raw4 -match [regex]::Escape("| **$s4Name** |")) -and ($raw4 -match [regex]::Escape("### $s3Name Scratchpad")) -and ($raw4 -match [regex]::Escape("### $s4Name Scratchpad"))
+        $raw4WithNote = $raw4 -replace [regex]::Escape("- ($s3Name updates here)"), "- KEEP-SEAT3-NOTE"
+        [System.IO.File]::WriteAllText($h39Board, $raw4WithNote, [System.Text.Encoding]::UTF8)
+        Set-SelectedAiCount -Count 2
+        Save-BlackboardContent -customPath $h39Board | Out-Null
+        $raw2 = [System.IO.File]::ReadAllText($h39Board, [System.Text.Encoding]::UTF8)
+        $loweredOk = ($raw2 -notmatch [regex]::Escape("| **$s3Name** |")) -and ($raw2 -match "KEEP-SEAT3-NOTE")
+
+        # (6) Test-CodexNewChatTargeted supports seats 3/4 & All
+        $codex4Ok = (Test-CodexNewChatTargeted -Seat1 "AI 1" -Seat2 "AI 2" -Seat3 "Codex" -Seat4 "AI 4" -AiCount 4 -Target "Seat3") -and
+                    (Test-CodexNewChatTargeted -Seat1 "AI 1" -Seat2 "AI 2" -Seat3 "Codex" -Seat4 "AI 4" -AiCount 4 -Target "All") -and
+                    (-not (Test-CodexNewChatTargeted -Seat1 "AI 1" -Seat2 "AI 2" -Seat3 "Codex" -Seat4 "AI 4" -AiCount 2 -Target "Seat3"))
+
+        if ($defOk -and $v1Ok -and $v2Ok -and $v3Ok -and $v4Ok -and $dualBlockedAt4 -and $notBlockedAt2 -and $singleOkAt4 -and $gateBlocksSeat4 -and $gatePassesAt3 -and $gatePassesAt4 -and $emit4Ok -and $loweredOk -and $codex4Ok) {
+            Add-Pass "HUM39_AI_COUNT_SEATS"
+        } else {
+            Add-Fail "HUM39_AI_COUNT_SEATS def=$defOk v=$v1Ok/$v2Ok/$v3Ok/$v4Ok guard=$dualBlockedAt4/$notBlockedAt2/$singleOkAt4 gate=$gateBlocksSeat4/$gatePassesAt3/$gatePassesAt4 emit4=$emit4Ok lowered=$loweredOk codex4=$codex4Ok"
+        }
+    } finally {
+        $script:BlackboardPath = $origH39Board
+        Set-SelectedAiCount -Count $origH39AiCount
+        if ($script:ClientConfig) { $script:ClientConfig | Add-Member -NotePropertyName "aiCount" -NotePropertyValue $origH39CfgAi -Force }
+        $cbCursorRole.SelectedIndex = $origH39R1
+        $cbGeminiRole.SelectedIndex = $origH39R2
+        if ($cbSeat3Role) { $cbSeat3Role.SelectedIndex = $origH39R3 }
+        if ($cbSeat4Role) { $cbSeat4Role.SelectedIndex = $origH39R4 }
+        $chkSignHuman.IsChecked = $origH39SH
+        $chkSignCursor.IsChecked = $origH39S1
+        $chkSignGemini.IsChecked = $origH39S2
+        if ($chkSignSeat3) { $chkSignSeat3.IsChecked = $origH39S3 }
+        if ($chkSignSeat4) { $chkSignSeat4.IsChecked = $origH39S4 }
+        $chkGateSeat1.IsChecked = $origH39G1
+        $chkGateSeat2.IsChecked = $origH39G2
+        if ($chkGateSeat3) { $chkGateSeat3.IsChecked = $origH39G3 }
+        if ($chkGateSeat4) { $chkGateSeat4.IsChecked = $origH39G4 }
+        if ($chkAutoSwitchSeat) { $chkAutoSwitchSeat.IsChecked = $origH39AutoSw; $chkAutoSwitchSeat.IsEnabled = $origH39AutoSwEn }
+        if ($cbKickoffTarget) { $cbKickoffTarget.SelectedIndex = $origH39KtIdx }
+        $script:ClientsConfigPath = $origH39ClientsPath
+        $script:SuppressFormDirty = $origH39SuppressDirty
+        if (Test-Path -LiteralPath $hum39Dir) { Remove-Item -LiteralPath $hum39Dir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
 if ($fails.Count -eq 0) { Add-Pass "ALL"; return 0 }

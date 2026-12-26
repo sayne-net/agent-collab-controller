@@ -2,6 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "seat1": "AI 1",
   "seat2": "AI 2",
+  "seat3": "AI 3",
+  "seat4": "AI 4",
+  "aiCount": 2,
   "boardPath": "",
   "recentBoards": [],
   "tooltips": true,
@@ -13,6 +16,14 @@
     "AI 2": {
       "process": "",
       "description": "Generic Seat 2 (Manual Clipboard Copy)"
+    },
+    "AI 3": {
+      "process": "",
+      "description": "Generic Seat 3 (Manual Clipboard Copy)"
+    },
+    "AI 4": {
+      "process": "",
+      "description": "Generic Seat 4 (Manual Clipboard Copy)"
     },
     "Cursor": {
       "process": "Cursor",
