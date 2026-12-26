@@ -1972,19 +1972,23 @@ function Get-ClientConfiguration {
                 } elseif (-not $obj.profiles.DeepSeek.process -or $obj.profiles.DeepSeek.process -eq "harness") {
                     $obj.profiles.DeepSeek.process = "DeepSeek Harness"
                 }
+                $dsAlreadyMigrated = ($obj.profiles.DeepSeek.PSObject.Properties['newChatMigrated'] -and [bool]$obj.profiles.DeepSeek.newChatMigrated)
+                if (-not $dsAlreadyMigrated) {
+                    $dsViaProp = $obj.profiles.DeepSeek.PSObject.Properties['newChatVia']
+                    $dsKeysProp = $obj.profiles.DeepSeek.PSObject.Properties['newChatKeys']
+                    $dsViaVal = if ($dsViaProp) { [string]$dsViaProp.Value } else { "" }
+                    $dsKeysEmpty = ($null -eq $dsKeysProp) -or [string]::IsNullOrWhiteSpace([string]$dsKeysProp.Value)
+                    if ($dsViaVal -eq "none" -and $dsKeysEmpty) {
+                        $obj.profiles.DeepSeek | Add-Member -NotePropertyName "newChatVia" -NotePropertyValue "keys" -Force
+                        $obj.profiles.DeepSeek | Add-Member -NotePropertyName "newChatKeys" -NotePropertyValue "^n" -Force
+                    }
+                    $obj.profiles.DeepSeek | Add-Member -NotePropertyName "newChatMigrated" -NotePropertyValue $true -Force
+                }
                 if (-not $obj.profiles.DeepSeek.PSObject.Properties['newChatVia']) {
                     $obj.profiles.DeepSeek | Add-Member -NotePropertyName "newChatVia" -NotePropertyValue "keys" -Force
                 }
                 if (-not $obj.profiles.DeepSeek.PSObject.Properties['newChatKeys']) {
                     $obj.profiles.DeepSeek | Add-Member -NotePropertyName "newChatKeys" -NotePropertyValue "^n" -Force
-                }
-                $dsAlreadyMigrated = ($obj.profiles.DeepSeek.PSObject.Properties['newChatMigrated'] -and [bool]$obj.profiles.DeepSeek.newChatMigrated)
-                if (-not $dsAlreadyMigrated) {
-                    if ($obj.profiles.DeepSeek.newChatVia -eq "none" -and [string]::IsNullOrWhiteSpace([string]$obj.profiles.DeepSeek.newChatKeys)) {
-                        $obj.profiles.DeepSeek.newChatVia = "keys"
-                        $obj.profiles.DeepSeek.newChatKeys = "^n"
-                    }
-                    $obj.profiles.DeepSeek | Add-Member -NotePropertyName "newChatMigrated" -NotePropertyValue $true -Force
                 }
                 if (-not $obj.profiles.PSObject.Properties['Hermes']) {
                     $obj.profiles | Add-Member -NotePropertyName "Hermes" -NotePropertyValue ([PSCustomObject]@{ process = "Hermes Agent"; aumid = "NousResearchInc.HermesAgent_sznbd6dv1j3v4!HermesBundled"; composerYFromBottom = 50; composerWidthPercent = 50; newChatVia = "keys"; newChatKeys = "^n"; description = "NousResearch Hermes Agent (MSIX desktop app)" }) -Force
@@ -9818,6 +9822,37 @@ $script:HeadlessClickOk = $true
 $script:HeadlessClickCalls = 0
 $script:HeadlessUiaFocusShim = $false
 $script:HeadlessUiaFocusOk = $true
+$script:HeadlessDshNewSessionShim = $false
+$script:HeadlessDshNewSessionOk = $true
+
+function Get-DshWindowTitle {
+    param([IntPtr]$hwnd)
+    if ($hwnd -eq [IntPtr]::Zero) { return "" }
+    try {
+        Add-Type -AssemblyName UIAutomationClient -ErrorAction SilentlyContinue
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+        if ($null -eq $root) { return "" }
+        return [string]$root.Current.Name
+    } catch {
+        return ""
+    }
+}
+
+function Test-DeepSeekNewSessionReady {
+    param([IntPtr]$hwnd, [string]$BeforeTitle = "")
+    if ($script:HeadlessDshNewSessionShim) { return [bool]$script:HeadlessDshNewSessionOk }
+    if ($hwnd -eq [IntPtr]::Zero) { return $false }
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        $afterTitle = Get-DshWindowTitle -hwnd $hwnd
+        if (-not [string]::IsNullOrWhiteSpace($afterTitle)) {
+            $titleChanged = (-not [string]::IsNullOrWhiteSpace($BeforeTitle)) -and ($afterTitle -ne $BeforeTitle)
+            $looksNew = $afterTitle -match '(?i)(new\s+session|new\s+chat)'
+            if ($titleChanged -or $looksNew) { return $true }
+        }
+        if ($attempt -lt 2) { Start-Sleep -Milliseconds 500 }
+    }
+    return $false
+}
 
 function Focus-DeepSeekComposer {
     param([IntPtr]$hwnd)
@@ -10102,6 +10137,7 @@ function Send-AgentChatPaste {
                     $script:LastPasteStatus = "new chat unverified for DeepSeek"
                     return $false
                 }
+                $dshBeforeTitle = if ($script:HeadlessDshNewSessionShim -or $script:HeadlessSendKeysShim) { "" } else { Get-DshWindowTitle -hwnd ([WinHelper]::LastHwnd) }
                 if (-not (Safe-SendKeys $nc.Keys)) { return $false }
                 if (-not $script:HeadlessSendKeysShim) {
                     Start-Sleep -Milliseconds 700
@@ -10109,6 +10145,10 @@ function Send-AgentChatPaste {
                         $script:LastPasteStatus = "window lost after new session ($procName)"
                         return $false
                     }
+                }
+                if (-not (Test-DeepSeekNewSessionReady -hwnd ([WinHelper]::LastHwnd) -BeforeTitle $dshBeforeTitle)) {
+                    $script:LastPasteStatus = "new session not verified for DeepSeek"
+                    return $false
                 }
             }
             # DeepSeek Harness DOES expose its composer Edit in UI Automation (excluding sidebar "Search session names").
@@ -12221,6 +12261,8 @@ function Invoke-HeadlessUiTest {
         $origDshValShim = $script:HeadlessDshValueShim
         $origDshVal = $script:HeadlessDshValue
         $origDsSentinel = $script:HeadlessPasteSentinel
+        $origDshNewSessionShim = $script:HeadlessDshNewSessionShim
+        $origDshNewSessionOk = $script:HeadlessDshNewSessionOk
         $origClientsPath = $script:ClientsConfigPath
         try {
             $script:HeadlessSendKeysShim = $true
@@ -12233,6 +12275,8 @@ function Invoke-HeadlessUiTest {
             $script:HeadlessDshValueShim = $true
             $script:HeadlessDshValue = "kickoff HUM36-SENTINEL text"
             $script:HeadlessPasteSentinel = "HUM36-SENTINEL"
+            $script:HeadlessDshNewSessionShim = $true
+            $script:HeadlessDshNewSessionOk = $true
 
             # (a) Fail-closed path: explicit newChatVia = "none" must return $false, send nothing, and never click
             $script:SendKeysLog.Clear()
@@ -12251,14 +12295,24 @@ function Invoke-HeadlessUiTest {
             $dsFailStatus = $script:LastPasteStatus -match 'new chat unverified'
             $dsFailNoKeys = $script:SendKeysLog.Count -eq 0
 
-            # (b) DeepSeek Ctrl+N path: newChatVia = "keys", newChatKeys = "^n"
+            # (b) DeepSeek Ctrl+N path: newChatVia = "keys", newChatKeys = "^n" (fresh session verified)
             $script:SendKeysLog.Clear()
             $script:HeadlessClickCalls = 0
             $script:ClientConfig.profiles.DeepSeek.newChatVia = "keys"
             $script:ClientConfig.profiles.DeepSeek.newChatKeys = "^n"
+            $script:HeadlessDshNewSessionOk = $true
             $dsOk = Send-AgentChatPaste -clientName "DeepSeek" -newChat $true
             $dsStatusOk = $script:LastPasteStatus -match 'new session'
             $dsOrderOk = (($script:SendKeysLog -join ',') -eq '^n,^v,{ENTER}') -and ($script:HeadlessClickCalls -eq 0)
+
+            # (b2) DeepSeek fresh-session verification failure MUST abort before ^v/{ENTER}
+            $script:SendKeysLog.Clear()
+            $script:HeadlessClickCalls = 0
+            $script:HeadlessDshNewSessionOk = $false
+            $dsUnverifiedOk = -not (Send-AgentChatPaste -clientName "DeepSeek" -newChat $true)
+            $dsUnverifiedStatus = $script:LastPasteStatus -match 'new session not verified'
+            $dsUnverifiedKeys = ($script:SendKeysLog -join ',') -eq '^n'
+            $script:HeadlessDshNewSessionOk = $true
 
             # (c) Hermes Ctrl+N path: newChatVia = "keys", newChatKeys = "^n"
             $script:SendKeysLog.Clear()
@@ -12271,32 +12325,48 @@ function Invoke-HeadlessUiTest {
             $idxV = $script:SendKeysLog.IndexOf("^v")
             $hermesOrderOk = ($idxN -ge 0) -and ($idxV -gt $idxN) -and ($script:HeadlessClickCalls -eq 1)
 
-            if ($failClosedOk -and $failClosedStatusOk -and $failClosedNoKeys -and $failClosedNoClick -and $dsFailClosed -and $dsFailStatus -and $dsFailNoKeys -and $dsOk -and $dsStatusOk -and $dsOrderOk -and $hermesOk -and $hermesStatusOk -and $hermesOrderOk) {
+            if ($failClosedOk -and $failClosedStatusOk -and $failClosedNoKeys -and $failClosedNoClick -and $dsFailClosed -and $dsFailStatus -and $dsFailNoKeys -and $dsOk -and $dsStatusOk -and $dsOrderOk -and $dsUnverifiedOk -and $dsUnverifiedStatus -and $dsUnverifiedKeys -and $hermesOk -and $hermesStatusOk -and $hermesOrderOk) {
                 Add-Pass "HUM9_HERMES_NEWCHAT"
             } else {
-                Add-Fail "HUM9_HERMES_NEWCHAT fc=$failClosedOk/$failClosedStatusOk/keys=$($script:SendKeysLog.Count)/clk=$($script:HeadlessClickCalls) dsFc=$dsFailClosed/$dsFailStatus/$dsFailNoKeys dsOk=$dsOk/$dsStatusOk/$dsOrderOk hm=$hermesOk/$hermesStatusOk/ord=$hermesOrderOk"
+                Add-Fail "HUM9_HERMES_NEWCHAT fc=$failClosedOk/$failClosedStatusOk/keys=$($script:SendKeysLog.Count)/clk=$($script:HeadlessClickCalls) dsFc=$dsFailClosed/$dsFailStatus/$dsFailNoKeys dsOk=$dsOk/$dsStatusOk/$dsOrderOk dsUnv=$dsUnverifiedOk/$dsUnverifiedStatus/$dsUnverifiedKeys hm=$hermesOk/$hermesStatusOk/ord=$hermesOrderOk"
             }
 
-            # HUM36: One-time legacy DeepSeek config migration respects explicit opt-out once migrated
+            # HUM36: One-time legacy DeepSeek config migration (incl. missing newChatKeys + save/reload persistence)
             $migTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("hum36-mig-" + [System.Guid]::NewGuid().ToString("N"))
             New-Item -ItemType Directory -Path $migTmp -Force | Out-Null
             try {
+                # Legacy pair: none + ""
                 $legacyFile = Join-Path $migTmp "legacy.json"
                 [System.IO.File]::WriteAllText($legacyFile, '{"profiles":{"DeepSeek":{"process":"DeepSeek Harness","newChatVia":"none","newChatKeys":""}}}', [System.Text.Encoding]::UTF8)
                 $script:ClientsConfigPath = $legacyFile
                 $migCfg = Get-ClientConfiguration
                 $upgradedOk = ($migCfg.profiles.DeepSeek.newChatVia -eq "keys") -and ($migCfg.profiles.DeepSeek.newChatKeys -eq "^n") -and ($migCfg.profiles.DeepSeek.newChatMigrated -eq $true)
 
-                $optOutFile = Join-Path $migTmp "optout.json"
-                [System.IO.File]::WriteAllText($optOutFile, '{"profiles":{"DeepSeek":{"process":"DeepSeek Harness","newChatVia":"none","newChatKeys":"","newChatMigrated":true}}}', [System.Text.Encoding]::UTF8)
-                $script:ClientsConfigPath = $optOutFile
+                # Legacy shape with missing newChatKeys property
+                $missingKeysFile = Join-Path $migTmp "missing-keys.json"
+                [System.IO.File]::WriteAllText($missingKeysFile, '{"profiles":{"DeepSeek":{"process":"DeepSeek Harness","newChatVia":"none"}}}', [System.Text.Encoding]::UTF8)
+                $script:ClientsConfigPath = $missingKeysFile
+                $missingKeysCfg = Get-ClientConfiguration
+                $missingKeysOk = ($missingKeysCfg.profiles.DeepSeek.newChatVia -eq "keys") -and ($missingKeysCfg.profiles.DeepSeek.newChatKeys -eq "^n") -and ($missingKeysCfg.profiles.DeepSeek.newChatMigrated -eq $true)
+
+                # Persistence round-trip: save migrated config, reload, confirm keys/^n/newChatMigrated persist
+                $rtFile = Join-Path $migTmp "roundtrip.json"
+                [System.IO.File]::WriteAllText($rtFile, ($migCfg | ConvertTo-Json -Depth 10), [System.Text.Encoding]::UTF8)
+                $script:ClientsConfigPath = $rtFile
+                $rtCfg = Get-ClientConfiguration
+                $rtMigOk = ($rtCfg.profiles.DeepSeek.newChatVia -eq "keys") -and ($rtCfg.profiles.DeepSeek.newChatKeys -eq "^n") -and ($rtCfg.profiles.DeepSeek.newChatMigrated -eq $true)
+
+                # Explicit opt-out round-trip: set none/"" with newChatMigrated=true, save, reload, confirm opt-out sticks
+                $rtCfg.profiles.DeepSeek.newChatVia = "none"
+                $rtCfg.profiles.DeepSeek.newChatKeys = ""
+                [System.IO.File]::WriteAllText($rtFile, ($rtCfg | ConvertTo-Json -Depth 10), [System.Text.Encoding]::UTF8)
                 $optCfg = Get-ClientConfiguration
                 $optOutOk = ($optCfg.profiles.DeepSeek.newChatVia -eq "none") -and ($optCfg.profiles.DeepSeek.newChatKeys -eq "") -and ($optCfg.profiles.DeepSeek.newChatMigrated -eq $true)
 
-                if ($upgradedOk -and $optOutOk) {
+                if ($upgradedOk -and $missingKeysOk -and $rtMigOk -and $optOutOk) {
                     Add-Pass "HUM36_DEEPSEEK_MIGRATION"
                 } else {
-                    Add-Fail "HUM36_DEEPSEEK_MIGRATION upgraded=$upgradedOk ($($migCfg.profiles.DeepSeek.newChatVia)/$($migCfg.profiles.DeepSeek.newChatKeys)) optOut=$optOutOk ($($optCfg.profiles.DeepSeek.newChatVia)/$($optCfg.profiles.DeepSeek.newChatKeys))"
+                    Add-Fail "HUM36_DEEPSEEK_MIGRATION upgraded=$upgradedOk missingKeys=$missingKeysOk rtMig=$rtMigOk optOut=$optOutOk"
                 }
             } finally {
                 $script:ClientsConfigPath = $origClientsPath
@@ -12311,6 +12381,8 @@ function Invoke-HeadlessUiTest {
             $script:HeadlessDshValueShim = $origDshValShim
             $script:HeadlessDshValue = $origDshVal
             $script:HeadlessPasteSentinel = $origDsSentinel
+            $script:HeadlessDshNewSessionShim = $origDshNewSessionShim
+            $script:HeadlessDshNewSessionOk = $origDshNewSessionOk
             $script:ClientsConfigPath = $origClientsPath
             $script:SendKeysLog.Clear()
             $script:HeadlessClickCalls = 0
