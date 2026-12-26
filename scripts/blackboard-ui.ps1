@@ -5636,7 +5636,7 @@ function Invoke-CloseProjectWorkflow {
     if (-not $resetOk) {
         if ($promptConfirm) {
             [System.Windows.MessageBox]::Show(
-                "Project was archived, but the blackboard could not be cleared. Check the status bar and try Reset/Close again.",
+                "Project was archived, but the blackboard could not be cleared. Check the status bar and use Reset to retry.",
                 "Blackboard Reset Failed",
                 [System.Windows.MessageBoxButton]::OK,
                 [System.Windows.MessageBoxImage]::Warning
@@ -10212,8 +10212,8 @@ $btnReset.add_Click({
     $resetOk = Save-BlackboardContent -clearScratchpads
     if ($resetOk) {
         $txtStatus.Text = "Reset blackboard (Archived previous state to .ai/history)."
-    } else {
-        $txtStatus.Text = "Reset failed: blackboard could not be cleared (check lease or status message)."
+    } elseif ($txtStatus -and ($txtStatus.Text -notmatch '^Save skipped|^Board lease')) {
+        $txtStatus.Text = "Reset failed: blackboard could not be cleared (check status message)."
     }
 })
 
@@ -14593,6 +14593,7 @@ DS-PAD-UNCHANGED
     # --- HUM34: Close Project / Reset clears populated board ---
     $hum34Dir = Join-Path ([System.IO.Path]::GetTempPath()) ("bb-hum34-" + [guid]::NewGuid().ToString("N"))
     $origH34Board = $script:BlackboardPath
+    $origH34HistDir = $script:HistoryDir
     $origH34LastObj = $script:LastLoadedObjective
     $origH34ObjSet = $script:ObjectiveBaselineSet
     $origH34LastAlign = $script:LastLoadedAlignment
@@ -14678,6 +14679,7 @@ DS-PAD-UNCHANGED
         ) -join [Environment]::NewLine
         [System.IO.File]::WriteAllText($hum34Board, $hum34Seed, [System.Text.UTF8Encoding]::new($false))
         $script:BlackboardPath = $hum34Board
+        $script:HistoryDir = $hum34HistDir
         $script:LastLoadedObjective = "HUM34 old objective"
         $script:ObjectiveBaselineSet = $true
         $script:LastLoadedAlignment = "- **Agreed**: [AG-1] Old alignment decision"
@@ -14708,6 +14710,7 @@ DS-PAD-UNCHANGED
         # Case 2: Clear mode (with archive first) clears all sections, resets H2/AI sign-offs, preserves roles & metadata.
         $hum34Archive = Auto-ArchiveSnapshot -customLabel "hum34-test"
         $hum34ArchiveOk = (-not [string]::IsNullOrWhiteSpace($hum34Archive)) -and (Test-Path -LiteralPath $hum34Archive) -and
+            $hum34Archive.StartsWith($hum34HistDir, [System.StringComparison]::OrdinalIgnoreCase) -and
             ([System.IO.File]::ReadAllText($hum34Archive, [System.Text.Encoding]::UTF8) -match '\[AG-1\] Old alignment decision')
         Clear-FormInMemory
         $hum34FormCleared = ([string]::IsNullOrEmpty($txtPrompt.Text)) -and ([string]::IsNullOrEmpty($txtAlignment.Text)) -and
@@ -14725,7 +14728,7 @@ DS-PAD-UNCHANGED
         $hum34LeadRow = ($hum34After -match '\*\*Steven \(Lead\)\*\*.*\|\s*\[\s\]\s*\|')
         $hum34NoChecked = ($hum34After -notmatch '\|\s*\[x\]\s*\|')
         $hum34RolesKept = $hum34BobRow -and $hum34LeadRow -and $hum34NoChecked
-        $hum34BaselinesReset = ($script:LastLoadedObjective -eq '') -and ($script:LastLoadedAlignment -eq '') -and ($script:LastLoadedBugs -eq '')
+        $hum34BaselinesReset = ($script:LastLoadedObjective -eq '') -and ($script:LastLoadedAlignment -eq '') -and ($script:LastLoadedBugs -eq '') -and ($script:LastLoadedHumanNotes -eq '- Active steering notes.')
 
         # Case 3: Disk modified after last load still clears in clear mode.
         $hum34Drifted = $hum34Seed -replace 'HUM34 old objective', 'HUM34 drifted objective' -replace 'Old bug entry', 'Drifted bug' -replace 'Old lead steering note', 'Drifted note'
@@ -14752,6 +14755,7 @@ DS-PAD-UNCHANGED
         }
     } finally {
         $script:BlackboardPath = $origH34Board
+        $script:HistoryDir = $origH34HistDir
         $script:LastLoadedObjective = $origH34LastObj
         $script:ObjectiveBaselineSet = $origH34ObjSet
         $script:LastLoadedAlignment = $origH34LastAlign
