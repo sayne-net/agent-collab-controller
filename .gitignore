@@ -37,3 +37,4 @@ data/
 *.db
 *.db-shm
 *.db-wal
+.ai/blackboard.md.*.tmp
