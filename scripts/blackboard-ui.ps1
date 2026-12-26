@@ -1,4 +1,4 @@
-# AI Collab Controller (WPF UI)
+﻿# AI Collab Controller (WPF UI)
 # Version 1.6.25
 # 1.6.25: HUM1-HUM5: board role-table seat truth, single suffix-tolerant scratchpad parser with duplicate collapse, hash-checked DiskScriptIsNewer, verified DeepSeek/Hermes paste & clipboard reporting, live phase override when Auto-Step is on, Hermes Agent MSIX profile, and UNC safe.directory / clobber-safe / local-saved / skew-tolerant network board support.
 # 1.6.24: the save compares the board's bytes, not its size and timestamp, immediately before it writes, so an outside write of the same length inside the timestamp granularity still wins.
@@ -5630,6 +5630,23 @@ function Invoke-CloseProjectWorkflow {
     $null = Auto-ArchiveSnapshot -customLabel $slug
     Clear-FormInMemory
     $script:ClosingSignoffsCompleted = $false
+    Set-Phase "ready"
+    if ($rbGo) { $rbGo.IsChecked = $true }
+    $resetOk = Save-BlackboardContent -clearScratchpads
+    if (-not $resetOk) {
+        if ($promptConfirm) {
+            [System.Windows.MessageBox]::Show(
+                "Project was archived, but the blackboard could not be cleared. Check the status bar and try Reset/Close again.",
+                "Blackboard Reset Failed",
+                [System.Windows.MessageBoxButton]::OK,
+                [System.Windows.MessageBoxImage]::Warning
+            ) | Out-Null
+        }
+        if ($txtStatus -and ($txtStatus.Text -notmatch '^Save skipped|^Board lease')) {
+            $txtStatus.Text = "Close Project warning: archive saved, but blackboard was not cleared."
+        }
+        return $false
+    }
     if ($chkNewChatKickoff) {
         $targetTag = if ($cbKickoffTarget -and $cbKickoffTarget.SelectedItem) { [string]$cbKickoffTarget.SelectedItem.Tag } else { "Both" }
         $isCodex = ($targetTag -eq "Both" -and ($s1 -eq "Codex" -or $s2 -eq "Codex")) -or `
@@ -5640,9 +5657,6 @@ function Invoke-CloseProjectWorkflow {
         }
     }
     Update-KickoffButtonTooltips
-    Set-Phase "ready"
-    if ($rbGo) { $rbGo.IsChecked = $true }
-    Save-BlackboardContent -clearScratchpads
     if ($txtStatus) { $txtStatus.Text = "Project closed & archived to .ai/history. Controller reset to ready state. New Chat armed for next project." }
     return $true
 }
@@ -9449,45 +9463,50 @@ function Save-BlackboardContent {
     if ($customPath -and (Test-Path -LiteralPath $customPath)) {
         try { $diskForAlign = [System.IO.File]::ReadAllText($customPath, [System.Text.Encoding]::UTF8) } catch { $diskForAlign = "" }
     }
-    $objDecision = Resolve-ObjectiveSaveText -Textbox $objectiveBody -DiskRaw $diskForAlign
-    if ($objDecision.Source -eq "conflict") {
-        if ($txtStatus) { $txtStatus.Text = "Save skipped: Objective changed on disk and in the box." }
-        return
-    }
-    $objectiveBody = $objDecision.Text
-    if ($objDecision.Source -eq "disk" -and $txtPrompt) {
-        $script:SuppressFormDirty = $true
-        try { $txtPrompt.Text = $objectiveBody } finally { $script:SuppressFormDirty = $false }
-    }
-    $alignDecision = Resolve-AlignmentSaveText -Textbox $(if ($txtAlignment) { $txtAlignment.Text } else { "" }) -DiskRaw $diskForAlign
-    if ($alignDecision.Source -eq "conflict") {
-        if ($txtStatus) { $txtStatus.Text = "Save skipped: Alignment changed on disk and in the box." }
-        return
-    }
-    $alignBody = $alignDecision.Text
-    if ($alignDecision.Source -eq "disk" -and $txtAlignment) {
-        $script:SuppressFormDirty = $true
-        try { $txtAlignment.Text = $alignBody } finally { $script:SuppressFormDirty = $false }
-    }
-    $bugsDecision = Resolve-BugsSaveText -Textbox $(if ($txtBugs) { $txtBugs.Text } else { "" }) -DiskRaw $diskForAlign
-    if ($bugsDecision.Source -eq "conflict") {
-        if ($txtStatus) { $txtStatus.Text = "Save skipped: Bugs changed on disk and in the box." }
-        return
-    }
-    $bugsBody = $bugsDecision.Text
-    if ($bugsDecision.Source -eq "disk" -and $txtBugs) {
-        $script:SuppressFormDirty = $true
-        try { $txtBugs.Text = $bugsBody } finally { $script:SuppressFormDirty = $false }
-    }
-    $humanDecision = Resolve-HumanNotesSaveText -Textbox $humanNotes -DiskRaw $diskForAlign
-    if ($humanDecision.Source -eq "conflict") {
-        if ($txtStatus) { $txtStatus.Text = "Save skipped: Human notes changed on disk and in the box." }
-        return
-    }
-    if ($humanDecision.Text) { $humanNotes = $humanDecision.Text }
-    if ($humanDecision.Source -eq "disk" -and $txtHumanNotes) {
-        $script:SuppressFormDirty = $true
-        try { $txtHumanNotes.Text = $humanNotes } finally { $script:SuppressFormDirty = $false }
+    if (-not $clearScratchpads) {
+        $objDecision = Resolve-ObjectiveSaveText -Textbox $objectiveBody -DiskRaw $diskForAlign
+        if ($objDecision.Source -eq "conflict") {
+            if ($txtStatus) { $txtStatus.Text = "Save skipped: Objective changed on disk and in the box." }
+            return $false
+        }
+        $objectiveBody = $objDecision.Text
+        if ($objDecision.Source -eq "disk" -and $txtPrompt) {
+            $script:SuppressFormDirty = $true
+            try { $txtPrompt.Text = $objectiveBody } finally { $script:SuppressFormDirty = $false }
+        }
+        $alignDecision = Resolve-AlignmentSaveText -Textbox $(if ($txtAlignment) { $txtAlignment.Text } else { "" }) -DiskRaw $diskForAlign
+        if ($alignDecision.Source -eq "conflict") {
+            if ($txtStatus) { $txtStatus.Text = "Save skipped: Alignment changed on disk and in the box." }
+            return $false
+        }
+        $alignBody = $alignDecision.Text
+        if ($alignDecision.Source -eq "disk" -and $txtAlignment) {
+            $script:SuppressFormDirty = $true
+            try { $txtAlignment.Text = $alignBody } finally { $script:SuppressFormDirty = $false }
+        }
+        $bugsDecision = Resolve-BugsSaveText -Textbox $(if ($txtBugs) { $txtBugs.Text } else { "" }) -DiskRaw $diskForAlign
+        if ($bugsDecision.Source -eq "conflict") {
+            if ($txtStatus) { $txtStatus.Text = "Save skipped: Bugs changed on disk and in the box." }
+            return $false
+        }
+        $bugsBody = $bugsDecision.Text
+        if ($bugsDecision.Source -eq "disk" -and $txtBugs) {
+            $script:SuppressFormDirty = $true
+            try { $txtBugs.Text = $bugsBody } finally { $script:SuppressFormDirty = $false }
+        }
+        $humanDecision = Resolve-HumanNotesSaveText -Textbox $humanNotes -DiskRaw $diskForAlign
+        if ($humanDecision.Source -eq "conflict") {
+            if ($txtStatus) { $txtStatus.Text = "Save skipped: Human notes changed on disk and in the box." }
+            return $false
+        }
+        if ($humanDecision.Text) { $humanNotes = $humanDecision.Text }
+        if ($humanDecision.Source -eq "disk" -and $txtHumanNotes) {
+            $script:SuppressFormDirty = $true
+            try { $txtHumanNotes.Text = $humanNotes } finally { $script:SuppressFormDirty = $false }
+        }
+    } else {
+        $alignBody = ""
+        $bugsBody = ""
     }
 
     $q = [char]96
@@ -9513,7 +9532,9 @@ function Save-BlackboardContent {
                 $cInfo = Get-HumanControlSlot -Slot ([int]$Matches[1])
                 if ($cInfo -and $cInfo.CheckBox) { $ehSlotBox = $cInfo.CheckBox }
             }
-            $ehSign = if ($ehSlotBox -and $ehSlotBox.Visibility -eq [System.Windows.Visibility]::Visible -and $ehSlotBox.Content -eq $eh.name) {
+            $ehSign = if ($clearScratchpads) {
+                "[ ]"
+            } elseif ($ehSlotBox -and $ehSlotBox.Visibility -eq [System.Windows.Visibility]::Visible -and $ehSlotBox.Content -eq $eh.name) {
                 if ($ehSlotBox.IsChecked) { "[x]" } else { "[ ]" }
             } else {
                 if ($eh.signedOff) { "[x]" } else { "[ ]" }
@@ -9521,7 +9542,11 @@ function Save-BlackboardContent {
             $ehMeta = Format-ParticipantMetaComment -Id $eh.id -Color $eh.rawColor -Kind 'human'
             $rows += ("| **" + $eh.name + "** | " + $q + $eh.role + $q + " | " + $eh.status + " | " + $ehSign + " | $ehMeta")
             $ehHeadEsc = [regex]::Escape("### " + $eh.name)
-            if ($sourceRaw -match "(?ms)^$ehHeadEsc\s*\r?\n(.*?)(?=\r?\n###\s|\z)") {
+            if ($clearScratchpads) {
+                $padsOut += ""
+                $padsOut += ("### " + $eh.name)
+                $padsOut += ("- (" + $eh.name + " updates here)")
+            } elseif ($sourceRaw -match "(?ms)^$ehHeadEsc\s*\r?\n(.*?)(?=\r?\n###\s|\z)") {
                 $padsOut += ""
                 $padsOut += ("### " + $eh.name)
                 $padsOut += $Matches[1].TrimEnd("`r", "`n")
@@ -9608,7 +9633,7 @@ function Save-BlackboardContent {
     }
     if (-not (Lock-BoardLease $customPath)) {
         if ($txtStatus) { $txtStatus.Text = "Board lease is held by another machine." }
-        return
+        return $false
     }
     $flowStickyBlocked = $false
     try {
@@ -9647,25 +9672,25 @@ function Save-BlackboardContent {
                 $objLate = Resolve-ObjectiveSaveText -Textbox $objectiveBody -DiskRaw $diskNow
                 if ($objLate.Source -eq "conflict") {
                     if ($txtStatus) { $txtStatus.Text = "Save skipped: Objective changed on disk during save." }
-                    return
+                    return $false
                 }
                 $objectiveBody = $objLate.Text
                 $alignLate = Resolve-AlignmentSaveText -Textbox $alignBody -DiskRaw $diskNow
                 if ($alignLate.Source -eq "conflict") {
                     if ($txtStatus) { $txtStatus.Text = "Save skipped: Alignment changed on disk during save." }
-                    return
+                    return $false
                 }
                 $alignBody = $alignLate.Text
                 $bugsLate = Resolve-BugsSaveText -Textbox $bugsBody -DiskRaw $diskNow
                 if ($bugsLate.Source -eq "conflict") {
                     if ($txtStatus) { $txtStatus.Text = "Save skipped: Bugs changed on disk during save." }
-                    return
+                    return $false
                 }
                 $bugsBody = $bugsLate.Text
                 $humanLate = Resolve-HumanNotesSaveText -Textbox $humanNotes -DiskRaw $diskNow
                 if ($humanLate.Source -eq "conflict") {
                     if ($txtStatus) { $txtStatus.Text = "Save skipped: Human notes changed on disk during save." }
-                    return
+                    return $false
                 }
                 if ($humanLate.Text) { $humanNotes = $humanLate.Text }
                 $pads = Read-SaveScratchpads -Path $padPath -Seat1 $s1 -Seat2 $s2 -Clear $false
@@ -9720,6 +9745,7 @@ function Save-BlackboardContent {
         $txtStatus.Text = "Saved blackboard to: " + $customPath
     }
     Update-BlackboardViewer
+    return $true
 }
 
 function Auto-ArchiveSnapshot {
@@ -10152,6 +10178,7 @@ function Clear-FormInMemory {
     $script:ClosingSignoffsCompleted = $false
     $txtPrompt.Text = ""
     $txtAlignment.Text = ""
+    if ($txtBugs) { $txtBugs.Text = "" }
     $txtHumanNotes.Text = "- Active steering notes."
     $cbCursorRole.SelectedIndex = 5
     $cbGeminiRole.SelectedIndex = 5
@@ -10159,6 +10186,9 @@ function Clear-FormInMemory {
     $chkSignHuman.IsChecked = $false
     $chkSignCursor.IsChecked = $false
     $chkSignGemini.IsChecked = $false
+    foreach ($cbH in @($chkSignHuman2, $chkSignHuman3, $chkSignHuman4)) {
+        if ($cbH) { $cbH.IsChecked = $false }
+    }
     $txtActiveTurn.Text = "Human (Lead)"
     $txtIssueNum.Text = ""
     $txtIssueTitle.Text = ""
@@ -10179,8 +10209,12 @@ $btnReset.add_Click({
     Auto-ArchiveSnapshot
     Clear-FormInMemory
     $rbGo.IsChecked = $true
-    Save-BlackboardContent -clearScratchpads
-    $txtStatus.Text = "Reset blackboard (Archived previous state to .ai/history)."
+    $resetOk = Save-BlackboardContent -clearScratchpads
+    if ($resetOk) {
+        $txtStatus.Text = "Reset blackboard (Archived previous state to .ai/history)."
+    } else {
+        $txtStatus.Text = "Reset failed: blackboard could not be cleared (check lease or status message)."
+    }
 })
 
 # Workflow Preset Handler
@@ -14554,6 +14588,193 @@ DS-PAD-UNCHANGED
         $script:UserConfigPath = $origH31UcPath
         $script:ActiveClientIdentity = $origH31Identity
         if (Test-Path -LiteralPath $hum31Dir) { Remove-Item -LiteralPath $hum31Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # --- HUM34: Close Project / Reset clears populated board ---
+    $hum34Dir = Join-Path ([System.IO.Path]::GetTempPath()) ("bb-hum34-" + [guid]::NewGuid().ToString("N"))
+    $origH34Board = $script:BlackboardPath
+    $origH34LastObj = $script:LastLoadedObjective
+    $origH34ObjSet = $script:ObjectiveBaselineSet
+    $origH34LastAlign = $script:LastLoadedAlignment
+    $origH34AlignSet = $script:AlignmentBaselineSet
+    $origH34LastBugs = $script:LastLoadedBugs
+    $origH34BugsSet = $script:BugsBaselineSet
+    $origH34LastNotes = $script:LastLoadedHumanNotes
+    $origH34NotesSet = $script:HumanNotesBaselineSet
+    $origH34Prompt = $txtPrompt.Text
+    $origH34Align = $txtAlignment.Text
+    $origH34Bugs = $txtBugs.Text
+    $origH34Notes = $txtHumanNotes.Text
+    $origH34SignH = $chkSignHuman.IsChecked
+    $origH34Sign1 = $chkSignCursor.IsChecked
+    $origH34Sign2 = $chkSignGemini.IsChecked
+    $origH34SignH2 = if ($chkSignHuman2) { $chkSignHuman2.IsChecked } else { $false }
+    $origH34SignH2Vis = if ($chkSignHuman2) { $chkSignHuman2.Visibility } else { [System.Windows.Visibility]::Collapsed }
+    $origH34SignH2Content = if ($chkSignHuman2) { $chkSignHuman2.Content } else { "" }
+    $origH34Status = $txtStatus.Text
+    $origH34Phase = Get-PhaseString
+    $origH34S1 = Get-Seat1Client
+    $origH34S2 = Get-Seat2Client
+    try {
+        $hum34AiDir = Join-Path $hum34Dir ".ai"
+        $hum34HistDir = Join-Path $hum34AiDir "history"
+        New-Item -ItemType Directory -Path $hum34HistDir -Force | Out-Null
+        $hum34Board = Join-Path $hum34AiDir "blackboard.md"
+        $hum34Seed = @(
+            "# Dual-Session Agent Blackboard",
+            "",
+            "> **Flow Control**: ``🟢 GO``",
+            "> **Project Phase**: ``debrief``",
+            "> **Active Turn**: Human (Lead)",
+            "> **GitHub Issue**: none",
+            "> **Enabled Phases**: ``pitch,discuss,plan,implement,review,test,debrief``",
+            "> **Implementation Scope**: ``Code``",
+            "> **Last Updated**: 2026-12-25 18:00:00",
+            "",
+            "---",
+            "",
+            "## Agent Roles & Safety",
+            "",
+            "| Participant | Active Role | Status | Sign-off (Complete) |",
+            "|-------------|-------------|--------|---------------------|",
+            "| **Steven (Lead)** | ``lead`` | Active | [x] | <!-- id:human-1 color:#F9E2AF -->",
+            "| **Bob** | ``co-reviewer`` | Active | [x] | <!-- id:human-2 color:#89B4FA -->",
+            "| **$origH34S1** | ``advise`` | Active | [x] |",
+            "| **$origH34S2** | ``advise`` | Active | [x] |",
+            "",
+            "---",
+            "",
+            "## Current Objective & Prompt",
+            "",
+            "HUM34 old objective",
+            "",
+            "---",
+            "",
+            "## Alignment & Agreed Decisions",
+            "",
+            "- **Agreed**: [AG-1] Old alignment decision",
+            "",
+            "---",
+            "",
+            "## Bugs",
+            "",
+            "- Old bug entry",
+            "",
+            "---",
+            "",
+            "## Working Notes & Scratchpads",
+            "",
+            "### Steven (Lead)",
+            "- Old lead steering note",
+            "",
+            "### $origH34S1 Scratchpad",
+            "- Old seat1 note",
+            "",
+            "### $origH34S2 Scratchpad",
+            "- Old seat2 note",
+            "",
+            "### Bob",
+            "- Old Bob note"
+        ) -join [Environment]::NewLine
+        [System.IO.File]::WriteAllText($hum34Board, $hum34Seed, [System.Text.UTF8Encoding]::new($false))
+        $script:BlackboardPath = $hum34Board
+        $script:LastLoadedObjective = "HUM34 old objective"
+        $script:ObjectiveBaselineSet = $true
+        $script:LastLoadedAlignment = "- **Agreed**: [AG-1] Old alignment decision"
+        $script:AlignmentBaselineSet = $true
+        $script:LastLoadedBugs = "- Old bug entry"
+        $script:BugsBaselineSet = $true
+        $script:LastLoadedHumanNotes = "- Old lead steering note"
+        $script:HumanNotesBaselineSet = $true
+
+        $txtPrompt.Text = "HUM34 old objective"
+        $txtAlignment.Text = "- **Agreed**: [AG-1] Old alignment decision"
+        $txtBugs.Text = "- Old bug entry"
+        $txtHumanNotes.Text = "- Old lead steering note"
+        $chkSignHuman.IsChecked = $true
+        $chkSignCursor.IsChecked = $true
+        $chkSignGemini.IsChecked = $true
+        if ($chkSignHuman2) {
+            $chkSignHuman2.Content = "Bob"
+            $chkSignHuman2.Visibility = [System.Windows.Visibility]::Visible
+            $chkSignHuman2.IsChecked = $true
+        }
+
+        # Case 1: Normal non-clear save with blank Alignment must still return $false (conflict guard preserved).
+        $txtAlignment.Text = ""
+        $hum34BlockedOk = (-not (Save-BlackboardContent -customPath $hum34Board))
+        $hum34StillHasAlign = ([System.IO.File]::ReadAllText($hum34Board, [System.Text.Encoding]::UTF8) -match '\[AG-1\] Old alignment decision')
+
+        # Case 2: Clear mode (with archive first) clears all sections, resets H2/AI sign-offs, preserves roles & metadata.
+        $hum34Archive = Auto-ArchiveSnapshot -customLabel "hum34-test"
+        $hum34ArchiveOk = (-not [string]::IsNullOrWhiteSpace($hum34Archive)) -and (Test-Path -LiteralPath $hum34Archive) -and
+            ([System.IO.File]::ReadAllText($hum34Archive, [System.Text.Encoding]::UTF8) -match '\[AG-1\] Old alignment decision')
+        Clear-FormInMemory
+        $hum34FormCleared = ([string]::IsNullOrEmpty($txtPrompt.Text)) -and ([string]::IsNullOrEmpty($txtAlignment.Text)) -and
+            ([string]::IsNullOrEmpty($txtBugs.Text)) -and (-not $chkSignHuman2.IsChecked)
+        Set-Phase "ready"
+        $rbGo.IsChecked = $true
+        $hum34SaveOk = (Save-BlackboardContent -customPath $hum34Board -clearScratchpads)
+        $hum34After = [System.IO.File]::ReadAllText($hum34Board, [System.Text.Encoding]::UTF8)
+        $hum34ObjCleared = ([string]::IsNullOrWhiteSpace((Get-ObjectiveBodyFromRaw $hum34After)))
+        $hum34AlignCleared = ([string]::IsNullOrWhiteSpace((Get-AlignmentBodyFromRaw $hum34After)))
+        $hum34BugsCleared = ([string]::IsNullOrWhiteSpace((Get-BugsBodyFromRaw $hum34After))) -and ($hum34After -match '_None_')
+        $hum34NotesCleared = ((Get-HumanNotesBodyFromRaw $hum34After) -eq '- Active steering notes.')
+        $hum34PadsCleared = ($hum34After -notmatch 'Old seat1 note') -and ($hum34After -notmatch 'Old seat2 note') -and ($hum34After -notmatch 'Old Bob note')
+        $hum34BobRow = ($hum34After -match '\*\*Bob\*\*.*\|\s*\[\s\]\s*\|\s*<!-- id:human-2 color:#89B4FA -->')
+        $hum34LeadRow = ($hum34After -match '\*\*Steven \(Lead\)\*\*.*\|\s*\[\s\]\s*\|')
+        $hum34NoChecked = ($hum34After -notmatch '\|\s*\[x\]\s*\|')
+        $hum34RolesKept = $hum34BobRow -and $hum34LeadRow -and $hum34NoChecked
+        $hum34BaselinesReset = ($script:LastLoadedObjective -eq '') -and ($script:LastLoadedAlignment -eq '') -and ($script:LastLoadedBugs -eq '')
+
+        # Case 3: Disk modified after last load still clears in clear mode.
+        $hum34Drifted = $hum34Seed -replace 'HUM34 old objective', 'HUM34 drifted objective' -replace 'Old bug entry', 'Drifted bug' -replace 'Old lead steering note', 'Drifted note'
+        [System.IO.File]::WriteAllText($hum34Board, $hum34Drifted, [System.Text.UTF8Encoding]::new($false))
+        $script:LastLoadedObjective = "HUM34 old objective"
+        $script:LastLoadedAlignment = "- **Agreed**: [AG-1] Old alignment decision"
+        $script:LastLoadedBugs = "- Old bug entry"
+        $script:LastLoadedHumanNotes = "- Old lead steering note"
+        Clear-FormInMemory
+        Set-Phase "ready"
+        $rbGo.IsChecked = $true
+        $hum34DriftSaveOk = (Save-BlackboardContent -customPath $hum34Board -clearScratchpads)
+        $hum34DriftAfter = [System.IO.File]::ReadAllText($hum34Board, [System.Text.Encoding]::UTF8)
+        $hum34DriftCleared = ($hum34DriftAfter -notmatch 'HUM34 drifted objective') -and ($hum34DriftAfter -notmatch 'Drifted bug') -and ($hum34DriftAfter -notmatch 'Drifted note')
+
+        $hum34AllOk = $hum34BlockedOk -and $hum34StillHasAlign -and $hum34ArchiveOk -and $hum34FormCleared -and
+            $hum34SaveOk -and $hum34ObjCleared -and $hum34AlignCleared -and $hum34BugsCleared -and
+            $hum34NotesCleared -and $hum34PadsCleared -and $hum34RolesKept -and $hum34BaselinesReset -and
+            $hum34DriftSaveOk -and $hum34DriftCleared
+        if ($hum34AllOk) {
+            Add-Pass "HUM34_CLOSE_RESET_CLEARS_BOARD"
+        } else {
+            Add-Fail "HUM34_CLOSE_RESET_CLEARS_BOARD blocked=$hum34BlockedOk stillAlign=$hum34StillHasAlign archive=$hum34ArchiveOk form=$hum34FormCleared save=$hum34SaveOk obj=$hum34ObjCleared align=$hum34AlignCleared bugs=$hum34BugsCleared notes=$hum34NotesCleared pads=$hum34PadsCleared bob=$hum34BobRow lead=$hum34LeadRow noX=$hum34NoChecked base=$hum34BaselinesReset driftSave=$hum34DriftSaveOk drift=$hum34DriftCleared"
+        }
+    } finally {
+        $script:BlackboardPath = $origH34Board
+        $script:LastLoadedObjective = $origH34LastObj
+        $script:ObjectiveBaselineSet = $origH34ObjSet
+        $script:LastLoadedAlignment = $origH34LastAlign
+        $script:AlignmentBaselineSet = $origH34AlignSet
+        $script:LastLoadedBugs = $origH34LastBugs
+        $script:BugsBaselineSet = $origH34BugsSet
+        $script:LastLoadedHumanNotes = $origH34LastNotes
+        $script:HumanNotesBaselineSet = $origH34NotesSet
+        $txtPrompt.Text = $origH34Prompt
+        $txtAlignment.Text = $origH34Align
+        $txtBugs.Text = $origH34Bugs
+        $txtHumanNotes.Text = $origH34Notes
+        $chkSignHuman.IsChecked = $origH34SignH
+        $chkSignCursor.IsChecked = $origH34Sign1
+        $chkSignGemini.IsChecked = $origH34Sign2
+        if ($chkSignHuman2) {
+            $chkSignHuman2.Content = $origH34SignH2Content
+            $chkSignHuman2.Visibility = $origH34SignH2Vis
+            $chkSignHuman2.IsChecked = $origH34SignH2
+        }
+        $txtStatus.Text = $origH34Status
+        Set-Phase $origH34Phase
+        if (Test-Path -LiteralPath $hum34Dir) { Remove-Item -LiteralPath $hum34Dir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
 if ($fails.Count -eq 0) { Add-Pass "ALL"; return 0 }
