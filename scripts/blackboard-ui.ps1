@@ -93,12 +93,13 @@ function Test-CodexNewChatTargeted {
 function Test-RelaunchScriptLocked {
     if (-not $script:DiskScriptIsNewer) { return $false }
     $secondsSinceWrite = if ($script:NewerScriptSinceUtc) { ([DateTime]::UtcNow - $script:NewerScriptSinceUtc).TotalSeconds } else { 999 }
+    $aiCntLock = Get-SelectedAiCount
     $isImplementActive = (
         (Get-PhaseString) -eq "implement" -or
         ($cbCursorRole -and $cbCursorRole.Text -eq "implement") -or
-        ($cbGeminiRole -and $cbGeminiRole.Text -eq "implement") -or
-        ($cbSeat3Role -and $cbSeat3Role.Visibility -eq [System.Windows.Visibility]::Visible -and $cbSeat3Role.Text -eq "implement") -or
-        ($cbSeat4Role -and $cbSeat4Role.Visibility -eq [System.Windows.Visibility]::Visible -and $cbSeat4Role.Text -eq "implement")
+        ($aiCntLock -ge 2 -and $cbGeminiRole -and $cbGeminiRole.Text -eq "implement") -or
+        ($aiCntLock -ge 3 -and $cbSeat3Role -and $cbSeat3Role.Text -eq "implement") -or
+        ($aiCntLock -ge 4 -and $cbSeat4Role -and $cbSeat4Role.Text -eq "implement")
     )
     return (($secondsSinceWrite -lt 4) -or ($isImplementActive -and $secondsSinceWrite -lt 6))
 }
@@ -2406,10 +2407,21 @@ function Save-ClientConfiguration {
                     if (-not $union.Contains($board)) { [void]$union.Add($board) }
                     $seat1 = if ($proj.seats) { [string]$proj.seats.seat1 } else { "" }
                     $seat2 = if ($proj.seats) { [string]$proj.seats.seat2 } else { "" }
-                    # Registry seats win, but only when the registry actually has something to
-                    # say: a blank registry seat must not erase a seat learned from clients.json.
+                    # Registry seats win for seat1/seat2 when present, but never drop seat3/seat4/aiCount
+                    # learned from clients.json for the same board.
                     if ($seat1 -or $seat2) {
-                        $mirrorSeats | Add-Member -NotePropertyName $board -NotePropertyValue ([PSCustomObject]@{ seat1 = $seat1; seat2 = $seat2 }) -Force
+                        $existingBoardRec = if ($mirrorSeats.PSObject.Properties[$board]) { $mirrorSeats.$board } else { $null }
+                        $keepS3 = if ($existingBoardRec -and $existingBoardRec.PSObject.Properties['seat3']) { [string]$existingBoardRec.seat3 } else { "" }
+                        $keepS4 = if ($existingBoardRec -and $existingBoardRec.PSObject.Properties['seat4']) { [string]$existingBoardRec.seat4 } else { "" }
+                        $keepAi = 0
+                        if ($existingBoardRec -and $existingBoardRec.PSObject.Properties['aiCount']) {
+                            [void][int]::TryParse([string]$existingBoardRec.aiCount, [ref]$keepAi)
+                        }
+                        $mergedBoardRec = [PSCustomObject]@{ seat1 = $seat1; seat2 = $seat2 }
+                        if ($keepS3) { $mergedBoardRec | Add-Member -NotePropertyName "seat3" -NotePropertyValue $keepS3 -Force }
+                        if ($keepS4) { $mergedBoardRec | Add-Member -NotePropertyName "seat4" -NotePropertyValue $keepS4 -Force }
+                        if ($keepAi -ge 1 -and $keepAi -le 4) { $mergedBoardRec | Add-Member -NotePropertyName "aiCount" -NotePropertyValue $keepAi -Force }
+                        $mirrorSeats | Add-Member -NotePropertyName $board -NotePropertyValue $mergedBoardRec -Force
                     }
                 }
                 $recent = @($union)
@@ -2435,12 +2447,25 @@ function Save-ClientConfiguration {
         $workspaces = @()
         foreach ($board in $workspacePaths) {
             $seatInfo = if ($cfg.boardSeats -and $cfg.boardSeats.$board) { $cfg.boardSeats.$board } else { $null }
-            $workspaces += [PSCustomObject]@{
+            $wsObj = [PSCustomObject]@{
                 name      = [System.IO.Path]::GetFileName($board)
                 boardPath = $board
                 seat1     = if ($seatInfo) { [string]$seatInfo.seat1 } else { "" }
                 seat2     = if ($seatInfo) { [string]$seatInfo.seat2 } else { "" }
             }
+            if ($seatInfo -and $seatInfo.PSObject.Properties['seat3'] -and $seatInfo.seat3) {
+                $wsObj | Add-Member -NotePropertyName "seat3" -NotePropertyValue ([string]$seatInfo.seat3) -Force
+            }
+            if ($seatInfo -and $seatInfo.PSObject.Properties['seat4'] -and $seatInfo.seat4) {
+                $wsObj | Add-Member -NotePropertyName "seat4" -NotePropertyValue ([string]$seatInfo.seat4) -Force
+            }
+            if ($seatInfo -and $seatInfo.PSObject.Properties['aiCount']) {
+                $wsAi = 0
+                if ([int]::TryParse([string]$seatInfo.aiCount, [ref]$wsAi) -and $wsAi -ge 1 -and $wsAi -le 4) {
+                    $wsObj | Add-Member -NotePropertyName "aiCount" -NotePropertyValue $wsAi -Force
+                }
+            }
+            $workspaces += $wsObj
         }
         $cfg | Add-Member -NotePropertyName "workspaces" -NotePropertyValue $workspaces -Force
         $script:ClientConfig = $cfg
@@ -2757,12 +2782,18 @@ function Sync-CodexNewChatState {
     param(
         [string]$seat1,
         [string]$seat2,
-        [string]$target
+        [string]$target,
+        [string]$seat3 = "",
+        [string]$seat4 = "",
+        [int]$aiCount = 0
     )
 
     if (-not $chkNewChatKickoff) { return }
+    if ($aiCount -lt 1 -or $aiCount -gt 4) { $aiCount = Get-SelectedAiCount }
+    if (-not $seat3) { $seat3 = Get-SeatClientBySlot -Slot 3 }
+    if (-not $seat4) { $seat4 = Get-SeatClientBySlot -Slot 4 }
 
-    $isCodexTargeted = Test-CodexNewChatTargeted -Seat1 $seat1 -Seat2 $seat2 -Target $target
+    $isCodexTargeted = Test-CodexNewChatTargeted -Seat1 $seat1 -Seat2 $seat2 -Seat3 $seat3 -Seat4 $seat4 -AiCount $aiCount -Target $target
 
     if ($isCodexTargeted) {
         $wasChecked = $chkNewChatKickoff.IsChecked
@@ -2794,17 +2825,17 @@ function Sync-CodexNewChatState {
 function Update-KickoffButtonTooltips {
     $s1 = Get-Seat1Client
     $s2 = Get-Seat2Client
-    $targetName = "Both ($s1 & $s2)"
-    $targetTag = "Both"
+    $s3 = Get-SeatClientBySlot -Slot 3
+    $s4 = Get-SeatClientBySlot -Slot 4
+    $aiCount = Get-SelectedAiCount
+    $targetName = if ($aiCount -le 1) { $s1 } elseif ($aiCount -eq 2) { "Both ($s1 & $s2)" } else { "All $aiCount active seats" }
+    $targetTag = if ($aiCount -le 1) { "Seat1" } else { "Both" }
     if ($cbKickoffTarget -and $cbKickoffTarget.SelectedItem) {
         $tag = [string]$cbKickoffTarget.SelectedItem.Tag
-        if ($tag -eq "Seat1") { 
-            $targetName = $s1 
-            $targetTag = "Seat1"
-        }
-        elseif ($tag -eq "Seat2") { 
-            $targetName = $s2 
-            $targetTag = "Seat2"
+        if ($tag -match '^Seat([1-4])$') {
+            $slot = [int]$Matches[1]
+            $targetName = Get-SeatClientBySlot -Slot $slot
+            $targetTag = $tag
         }
     }
     if (-not $script:DiskScriptIsNewer) {
@@ -2816,7 +2847,7 @@ function Update-KickoffButtonTooltips {
         }
     }
 
-    Sync-CodexNewChatState -seat1 $s1 -seat2 $s2 -target $targetTag
+    Sync-CodexNewChatState -seat1 $s1 -seat2 $s2 -seat3 $s3 -seat4 $s4 -aiCount $aiCount -target $targetTag
 }
 
 function Update-PromptButtonsLockState {
@@ -3037,8 +3068,13 @@ function Get-BoardSeatsFromFile {
     return $result
 }
 
+$script:SuppressSeatSave = $false
+
 function Populate-SeatClientDropdowns {
     param([switch]$forceFromBoard)
+    $prevSuppressSeat = $script:SuppressSeatSave
+    $script:SuppressSeatSave = $true
+    try {
     $script:ClientConfig = Get-ClientConfiguration
     if ($script:ClientConfig -and $script:ClientConfig.PSObject.Properties['shipBranch'] -and -not [string]::IsNullOrWhiteSpace([string]$script:ClientConfig.shipBranch)) {
         $script:ShipBranch = [string]$script:ClientConfig.shipBranch
@@ -3050,37 +3086,68 @@ function Populate-SeatClientDropdowns {
 
     $boardSeat1 = $null
     $boardSeat2 = $null
+    $boardSeat3 = $null
+    $boardSeat4 = $null
+    $boardAiCount = 0
     if ($script:BlackboardPath) {
         # The board's own role table is authoritative over cached workspaces/boardSeats.
         $fileSeats = Get-BoardSeatsFromFile -Path $script:BlackboardPath
         $tableSeat1 = if ($fileSeats.Seat1 -and ($profileNames -contains $fileSeats.Seat1)) { $fileSeats.Seat1 } else { $null }
         $tableSeat2 = if ($fileSeats.Seat2 -and ($profileNames -contains $fileSeats.Seat2)) { $fileSeats.Seat2 } else { $null }
+        $tableSeat3 = if ($fileSeats.Seat3 -and ($profileNames -contains $fileSeats.Seat3)) { $fileSeats.Seat3 } else { $null }
+        $tableSeat4 = if ($fileSeats.Seat4 -and ($profileNames -contains $fileSeats.Seat4)) { $fileSeats.Seat4 } else { $null }
 
         $resolvedActive = Get-ResolvedFilesystemPath $script:BlackboardPath
         $wsSeat = $null
         if ($resolvedActive -and $script:ClientConfig.workspaces) {
             $wsSeat = @($script:ClientConfig.workspaces | Where-Object { $_ -and $_.boardPath -and (Test-SameFullPath $_.boardPath $resolvedActive) }) | Select-Object -First 1
         }
+        $bsRec = $null
+        if ($resolvedActive -and $script:ClientConfig.boardSeats) {
+            $bsProp = @($script:ClientConfig.boardSeats.PSObject.Properties | Where-Object { $_.Name -and (Test-SameFullPath $_.Name $resolvedActive) }) | Select-Object -First 1
+            if ($bsProp) { $bsRec = $bsProp.Value }
+        }
         if ($wsSeat -and (-not [string]::IsNullOrWhiteSpace([string]$wsSeat.seat1) -or -not [string]::IsNullOrWhiteSpace([string]$wsSeat.seat2))) {
             $boardSeat1 = [string]$wsSeat.seat1
             $boardSeat2 = [string]$wsSeat.seat2
-        } elseif ($resolvedActive -and $script:ClientConfig.boardSeats -and $script:ClientConfig.boardSeats.$resolvedActive) {
-            $boardSeat1 = [string]$script:ClientConfig.boardSeats.$resolvedActive.seat1
-            $boardSeat2 = [string]$script:ClientConfig.boardSeats.$resolvedActive.seat2
+            if ($wsSeat.PSObject.Properties['seat3'] -and $wsSeat.seat3) { $boardSeat3 = [string]$wsSeat.seat3 }
+            if ($wsSeat.PSObject.Properties['seat4'] -and $wsSeat.seat4) { $boardSeat4 = [string]$wsSeat.seat4 }
+            if ($wsSeat.PSObject.Properties['aiCount']) { [void][int]::TryParse([string]$wsSeat.aiCount, [ref]$boardAiCount) }
+        }
+        if ($bsRec) {
+            if (-not $boardSeat1) { $boardSeat1 = [string]$bsRec.seat1 }
+            if (-not $boardSeat2) { $boardSeat2 = [string]$bsRec.seat2 }
+            if (-not $boardSeat3 -and $bsRec.PSObject.Properties['seat3'] -and $bsRec.seat3) { $boardSeat3 = [string]$bsRec.seat3 }
+            if (-not $boardSeat4 -and $bsRec.PSObject.Properties['seat4'] -and $bsRec.seat4) { $boardSeat4 = [string]$bsRec.seat4 }
+            if (($boardAiCount -lt 1 -or $boardAiCount -gt 4) -and $bsRec.PSObject.Properties['aiCount']) {
+                [void][int]::TryParse([string]$bsRec.aiCount, [ref]$boardAiCount)
+            }
         }
 
         if ($tableSeat1) { $boardSeat1 = $tableSeat1 }
         if ($tableSeat2) { $boardSeat2 = $tableSeat2 }
+        if ($tableSeat3) { $boardSeat3 = $tableSeat3 }
+        if ($tableSeat4) { $boardSeat4 = $tableSeat4 }
+        if ($fileSeats.Count -ge 3 -and $fileSeats.Count -gt $boardAiCount) { $boardAiCount = $fileSeats.Count }
 
-        if ($resolvedActive -and ($tableSeat1 -or $tableSeat2)) {
+        if ($resolvedActive -and ($tableSeat1 -or $tableSeat2 -or $tableSeat3 -or $tableSeat4)) {
             $corr1 = if ($tableSeat1) { $tableSeat1 } else { [string]$boardSeat1 }
             $corr2 = if ($tableSeat2) { $tableSeat2 } else { [string]$boardSeat2 }
+            $corr3 = if ($tableSeat3) { $tableSeat3 } else { [string]$boardSeat3 }
+            $corr4 = if ($tableSeat4) { $tableSeat4 } else { [string]$boardSeat4 }
+            $corrObj = [PSCustomObject]@{ seat1 = $corr1; seat2 = $corr2 }
+            if ($corr3) { $corrObj | Add-Member -NotePropertyName "seat3" -NotePropertyValue $corr3 -Force }
+            if ($corr4) { $corrObj | Add-Member -NotePropertyName "seat4" -NotePropertyValue $corr4 -Force }
+            if ($boardAiCount -ge 1 -and $boardAiCount -le 4) { $corrObj | Add-Member -NotePropertyName "aiCount" -NotePropertyValue $boardAiCount -Force }
             if ($wsSeat) {
                 if ($corr1) { $wsSeat.seat1 = $corr1 }
                 if ($corr2) { $wsSeat.seat2 = $corr2 }
+                if ($corr3) { $wsSeat | Add-Member -NotePropertyName "seat3" -NotePropertyValue $corr3 -Force }
+                if ($corr4) { $wsSeat | Add-Member -NotePropertyName "seat4" -NotePropertyValue $corr4 -Force }
+                if ($boardAiCount -ge 1 -and $boardAiCount -le 4) { $wsSeat | Add-Member -NotePropertyName "aiCount" -NotePropertyValue $boardAiCount -Force }
             }
             if ($script:ClientConfig.boardSeats) {
-                $script:ClientConfig.boardSeats | Add-Member -NotePropertyName $resolvedActive -NotePropertyValue ([PSCustomObject]@{ seat1 = $corr1; seat2 = $corr2 }) -Force
+                $script:ClientConfig.boardSeats | Add-Member -NotePropertyName $resolvedActive -NotePropertyValue $corrObj -Force
             }
         }
     }
@@ -3129,11 +3196,14 @@ function Populate-SeatClientDropdowns {
         $curExtra = [string]$cbExtra.SelectedItem
         $cbExtra.Items.Clear()
         foreach ($p in $profileNames) { [void]$cbExtra.Items.Add($p) }
+        $boardExtra = if ($extraSlot -eq 3) { $boardSeat3 } else { $boardSeat4 }
         $propName = "seat$extraSlot"
         $cfgExtra = if ($script:ClientConfig -and $script:ClientConfig.PSObject.Properties[$propName]) { [string]$script:ClientConfig.$propName } else { "" }
         $defaultExtra = "AI $extraSlot"
         $targetExtra = if (-not $forceFromBoard -and $curExtra -and $cbExtra.Items.Contains($curExtra)) {
             $curExtra
+        } elseif ($boardExtra -and $cbExtra.Items.Contains($boardExtra)) {
+            $boardExtra
         } elseif ($cfgExtra -and $cbExtra.Items.Contains($cfgExtra)) {
             $cfgExtra
         } elseif ($cbExtra.Items.Contains($defaultExtra)) {
@@ -3146,7 +3216,9 @@ function Populate-SeatClientDropdowns {
     }
 
     $initAiCount = 2
-    if ($script:ClientConfig -and $script:ClientConfig.PSObject.Properties['aiCount']) {
+    if ($boardAiCount -ge 1 -and $boardAiCount -le 4) {
+        $initAiCount = $boardAiCount
+    } elseif ($script:ClientConfig -and $script:ClientConfig.PSObject.Properties['aiCount']) {
         $parsedAi = 0
         if ([int]::TryParse([string]$script:ClientConfig.aiCount, [ref]$parsedAi) -and $parsedAi -ge 1 -and $parsedAi -le 4) {
             $initAiCount = $parsedAi
@@ -3155,6 +3227,9 @@ function Populate-SeatClientDropdowns {
     Set-SelectedAiCount -Count $initAiCount
 
     Update-SeatClientLabels
+    } finally {
+        $script:SuppressSeatSave = $prevSuppressSeat
+    }
 }
 
 function Confirm-DiscardUnsavedEdits {
@@ -3435,6 +3510,7 @@ Update-BoardSourceIndicator
 
 if ($cbSeat1Client) {
     $cbSeat1Client.add_SelectionChanged({
+        if ($script:SuppressSeatSave) { return }
         Update-SeatClientLabels
         Save-ClientConfiguration
         Mark-FormDirty
@@ -3443,6 +3519,7 @@ if ($cbSeat1Client) {
 
 if ($cbSeat2Client) {
     $cbSeat2Client.add_SelectionChanged({
+        if ($script:SuppressSeatSave) { return }
         Update-SeatClientLabels
         Save-ClientConfiguration
         Mark-FormDirty
@@ -3451,6 +3528,7 @@ if ($cbSeat2Client) {
 
 if ($cbSeat3Client) {
     $cbSeat3Client.add_SelectionChanged({
+        if ($script:SuppressSeatSave) { return }
         Update-SeatClientLabels
         Save-ClientConfiguration
         Mark-FormDirty
@@ -3459,6 +3537,7 @@ if ($cbSeat3Client) {
 
 if ($cbSeat4Client) {
     $cbSeat4Client.add_SelectionChanged({
+        if ($script:SuppressSeatSave) { return }
         Update-SeatClientLabels
         Save-ClientConfiguration
         Mark-FormDirty
@@ -5103,8 +5182,10 @@ function Check-PhaseAutoAdvance {
     $script:SuppressFormDirty = $true
     try {
         $chkSignHuman.IsChecked = $false
-        $chkSignCursor.IsChecked = $false
-        $chkSignGemini.IsChecked = $false
+        foreach ($slot in 1..4) {
+            $sCb = Get-SeatSignCheck -Slot $slot
+            if ($sCb) { $sCb.IsChecked = $false }
+        }
 
         $raw = if (Test-Path $script:BlackboardPath) { [System.IO.File]::ReadAllText($script:BlackboardPath, [System.Text.Encoding]::UTF8) } else { "" }
         $s1 = Get-Seat1Client
@@ -5121,9 +5202,7 @@ function Check-PhaseAutoAdvance {
 
         if ($currentPhase -eq "debrief" -and $nextPhase -eq "ready") {
             $targetTag = if ($cbKickoffTarget -and $cbKickoffTarget.SelectedItem) { [string]$cbKickoffTarget.SelectedItem.Tag } else { "Both" }
-            $isCodex = ($targetTag -eq "Both" -and ($s1 -eq "Codex" -or $s2 -eq "Codex")) -or `
-                       ($targetTag -eq "Seat1" -and $s1 -eq "Codex") -or `
-                       ($targetTag -eq "Seat2" -and $s2 -eq "Codex")
+            $isCodex = Test-CodexNewChatTargeted -Seat1 $s1 -Seat2 $s2 -Seat3 (Get-SeatClientBySlot -Slot 3) -Seat4 (Get-SeatClientBySlot -Slot 4) -AiCount (Get-SelectedAiCount) -Target $targetTag
             if ($chkNewChatKickoff -and -not $isCodex) {
                 $chkNewChatKickoff.IsChecked = $true
             }
@@ -5136,7 +5215,7 @@ function Check-PhaseAutoAdvance {
     } finally {
         $script:SuppressAutoAdvanceLatchReset = $false
         $script:SuppressFormDirty = $false
-        $allSigned = $chkSignHuman.IsChecked -and $chkSignCursor.IsChecked -and $chkSignGemini.IsChecked
+        $allSigned = (Test-RequiredSignoffsMet -Mode "L3")
         if (-not $allSigned) {
             $script:PhaseAdvanceGateLatched = $false
             $script:PhaseAdvanceUncheckObserved = $false
@@ -5157,12 +5236,19 @@ function Invoke-UnsignedTestRollback {
     $script:SuppressFormDirty = $true
     try {
         if ($chkSignHuman) { $chkSignHuman.IsChecked = $false }
-        if ($chkSignCursor) { $chkSignCursor.IsChecked = $false }
-        if ($chkSignGemini) { $chkSignGemini.IsChecked = $false }
+        foreach ($slot in 1..4) {
+            $sCb = Get-SeatSignCheck -Slot $slot
+            if ($sCb) { $sCb.IsChecked = $false }
+        }
         Set-Phase "implement"
         $script:UnsignedRollbackStreak++
-        if ((Get-NormalizedRole (Get-ComboRoleText $cbCursorRole)) -eq "review") { Add-SeatStat -seat (Get-Seat1Client) -field "reviewCatches" }
-        if ((Get-NormalizedRole (Get-ComboRoleText $cbGeminiRole)) -eq "review") { Add-SeatStat -seat (Get-Seat2Client) -field "reviewCatches" }
+        $aiCntRb = Get-SelectedAiCount
+        for ($slot = 1; $slot -le $aiCntRb; $slot++) {
+            $rCb = Get-SeatRoleCombo -Slot $slot
+            if ($rCb -and (Get-NormalizedRole (Get-ComboRoleText $rCb)) -eq "review") {
+                Add-SeatStat -seat (Get-SeatClientBySlot -Slot $slot) -field "reviewCatches"
+            }
+        }
         if ($txtStatus) { $txtStatus.Text = "Auto step: an AI $phaseNow turn has no Sign-off [x]. Phase badge returned to implement. Roles were left as assigned. Streak $($script:UnsignedRollbackStreak)." }
         if ($script:UnsignedRollbackStreak -ge 3) {
             # Same headless rule as the debrief ask: never block a test run on a modal.
@@ -5461,8 +5547,10 @@ function Clear-SignoffBoxesForPhaseChange {
     $script:SuppressFormDirty = $true
     try {
         if ($chkSignHuman) { $chkSignHuman.IsChecked = $false }
-        if ($chkSignCursor) { $chkSignCursor.IsChecked = $false }
-        if ($chkSignGemini) { $chkSignGemini.IsChecked = $false }
+        foreach ($slot in 1..4) {
+            $sCb = Get-SeatSignCheck -Slot $slot
+            if ($sCb) { $sCb.IsChecked = $false }
+        }
         if (Test-Path $script:BlackboardPath) {
             $raw = [System.IO.File]::ReadAllText($script:BlackboardPath, [System.Text.Encoding]::UTF8)
             $s1 = Get-Seat1Client
@@ -6049,9 +6137,7 @@ function Invoke-CloseProjectWorkflow {
     }
     if ($chkNewChatKickoff) {
         $targetTag = if ($cbKickoffTarget -and $cbKickoffTarget.SelectedItem) { [string]$cbKickoffTarget.SelectedItem.Tag } else { "Both" }
-        $isCodex = ($targetTag -eq "Both" -and ($s1 -eq "Codex" -or $s2 -eq "Codex")) -or `
-                   ($targetTag -eq "Seat1" -and $s1 -eq "Codex") -or `
-                   ($targetTag -eq "Seat2" -and $s2 -eq "Codex")
+        $isCodex = Test-CodexNewChatTargeted -Seat1 $s1 -Seat2 $s2 -Seat3 (Get-SeatClientBySlot -Slot 3) -Seat4 (Get-SeatClientBySlot -Slot 4) -AiCount (Get-SelectedAiCount) -Target $targetTag
         if (-not $isCodex) {
             $chkNewChatKickoff.IsChecked = $true
         }
@@ -6541,8 +6627,11 @@ function Set-ComboToRole {
 
 function Ensure-PitchSeatsAdvise {
     if ((Get-PhaseString) -ne "pitch") { return }
-    Set-ComboToRole $cbCursorRole "advise"
-    Set-ComboToRole $cbGeminiRole "advise"
+    $aiCntPitch = Get-SelectedAiCount
+    for ($slot = 1; $slot -le $aiCntPitch; $slot++) {
+        $rCb = Get-SeatRoleCombo -Slot $slot
+        if ($rCb) { Set-ComboToRole $rCb "advise" }
+    }
 }
 
 function Test-LatestBulletSignedOff {
@@ -10895,10 +10984,14 @@ function Clear-FormInMemory {
     $txtHumanNotes.Text = "- Active steering notes."
     $cbCursorRole.SelectedIndex = 5
     $cbGeminiRole.SelectedIndex = 5
+    if ($cbSeat3Role) { $cbSeat3Role.SelectedIndex = 5 }
+    if ($cbSeat4Role) { $cbSeat4Role.SelectedIndex = 5 }
     Set-Phase "ready"
     $chkSignHuman.IsChecked = $false
-    $chkSignCursor.IsChecked = $false
-    $chkSignGemini.IsChecked = $false
+    foreach ($slot in 1..4) {
+        $sCb = Get-SeatSignCheck -Slot $slot
+        if ($sCb) { $sCb.IsChecked = $false }
+    }
     foreach ($cbH in @($chkSignHuman2, $chkSignHuman3, $chkSignHuman4)) {
         if ($cbH) { $cbH.IsChecked = $false }
     }
@@ -15791,15 +15884,79 @@ DS-PAD-UNCHANGED
         $raw2 = [System.IO.File]::ReadAllText($h39Board, [System.Text.Encoding]::UTF8)
         $loweredOk = ($raw2 -notmatch [regex]::Escape("| **$s3Name** |")) -and ($raw2 -match "KEEP-SEAT3-NOTE")
 
-        # (6) Test-CodexNewChatTargeted supports seats 3/4 & All
+        # (6) Test-CodexNewChatTargeted supports seats 3/4 & All + Sync-CodexNewChatState
         $codex4Ok = (Test-CodexNewChatTargeted -Seat1 "AI 1" -Seat2 "AI 2" -Seat3 "Codex" -Seat4 "AI 4" -AiCount 4 -Target "Seat3") -and
                     (Test-CodexNewChatTargeted -Seat1 "AI 1" -Seat2 "AI 2" -Seat3 "Codex" -Seat4 "AI 4" -AiCount 4 -Target "All") -and
                     (-not (Test-CodexNewChatTargeted -Seat1 "AI 1" -Seat2 "AI 2" -Seat3 "Codex" -Seat4 "AI 4" -AiCount 2 -Target "Seat3"))
+        $origNcEn = $chkNewChatKickoff.IsEnabled
+        $origNcChk = $chkNewChatKickoff.IsChecked
+        $origLastCx = $script:LastCodexTargeted
+        $origActId = $script:ActiveClientIdentity
+        try {
+            $script:ActiveClientIdentity = [PSCustomObject]@{ State = 'lead'; Id = 'human-1'; Name = 'Lead'; Color = '#F9E2AF'; ActorKind = 'human' }
+            Sync-CodexNewChatState -seat1 "AI 1" -seat2 "AI 2" -seat3 "Codex" -seat4 "AI 4" -aiCount 4 -target "Seat3"
+            $syncCxDisables = (-not $chkNewChatKickoff.IsEnabled) -and $script:LastCodexTargeted
+            Sync-CodexNewChatState -seat1 "AI 1" -seat2 "AI 2" -seat3 "Codex" -seat4 "AI 4" -aiCount 4 -target "Seat1"
+            $syncCxEnables = ($chkNewChatKickoff.IsEnabled) -and (-not $script:LastCodexTargeted)
+            $codexSyncOk = $syncCxDisables -and $syncCxEnables
+        } finally {
+            $script:ActiveClientIdentity = $origActId
+            $chkNewChatKickoff.IsEnabled = $origNcEn
+            $chkNewChatKickoff.IsChecked = $origNcChk
+            $script:LastCodexTargeted = $origLastCx
+        }
 
-        if ($defOk -and $v1Ok -and $v2Ok -and $v3Ok -and $v4Ok -and $dualBlockedAt4 -and $notBlockedAt2 -and $singleOkAt4 -and $gateBlocksSeat4 -and $gatePassesAt3 -and $gatePassesAt4 -and $emit4Ok -and $loweredOk -and $codex4Ok) {
+        # (7) Clear-SignoffBoxesForPhaseChange clears seats 3/4 at aiCount=4
+        Set-SelectedAiCount -Count 4
+        $chkSignHuman.IsChecked = $true; $chkSignCursor.IsChecked = $true; $chkSignGemini.IsChecked = $true
+        $chkSignSeat3.IsChecked = $true; $chkSignSeat4.IsChecked = $true
+        Clear-SignoffBoxesForPhaseChange
+        $clearAll4Ok = (-not $chkSignHuman.IsChecked) -and (-not $chkSignCursor.IsChecked) -and (-not $chkSignGemini.IsChecked) -and (-not $chkSignSeat3.IsChecked) -and (-not $chkSignSeat4.IsChecked)
+
+        # (8) Two-board per-board aiCount + seat3/seat4 round-trip via Populate-SeatClientDropdowns
+        $boardA = Join-Path $hum39Dir "boardA.md"
+        $boardB = Join-Path $hum39Dir "boardB.md"
+        [System.IO.File]::WriteAllText($boardA, "# Dual-Session Agent Blackboard`r`n", [System.Text.Encoding]::UTF8)
+        [System.IO.File]::WriteAllText($boardB, "# Dual-Session Agent Blackboard`r`n", [System.Text.Encoding]::UTF8)
+        $resA = Get-ResolvedFilesystemPath $boardA
+        if (-not $resA) { $resA = [System.IO.Path]::GetFullPath($boardA) }
+        $resB = Get-ResolvedFilesystemPath $boardB
+        if (-not $resB) { $resB = [System.IO.Path]::GetFullPath($boardB) }
+        $bsMap = [PSCustomObject]@{}
+        $bsMap | Add-Member -NotePropertyName $resA -NotePropertyValue ([PSCustomObject]@{ seat1 = "AI 1"; seat2 = "AI 2"; seat3 = "Codex"; seat4 = "Hermes"; aiCount = 4 }) -Force
+        $bsMap | Add-Member -NotePropertyName $resB -NotePropertyValue ([PSCustomObject]@{ seat1 = "AI 1"; seat2 = "AI 2"; aiCount = 2 }) -Force
+        $twoProfiles = [PSCustomObject]@{
+            "AI 1"   = [PSCustomObject]@{ process = "" }
+            "AI 2"   = [PSCustomObject]@{ process = "" }
+            "AI 3"   = [PSCustomObject]@{ process = "" }
+            "AI 4"   = [PSCustomObject]@{ process = "" }
+            "Codex"  = [PSCustomObject]@{ process = "ChatGPT" }
+            "Hermes" = [PSCustomObject]@{ process = "Hermes Agent" }
+        }
+        $twoCfg = [PSCustomObject]@{
+            seat1 = "AI 1"; seat2 = "AI 2"; seat3 = "AI 3"; seat4 = "AI 4"; aiCount = 2
+            boardPath = $boardB; recentBoards = @(); workspaces = @()
+            boardSeats = $bsMap
+            profiles = $twoProfiles
+        }
+        [System.IO.File]::WriteAllText($script:ClientsConfigPath, ($twoCfg | ConvertTo-Json -Depth 10), [System.Text.Encoding]::UTF8)
+        $script:BlackboardPath = $boardA
+        Populate-SeatClientDropdowns -forceFromBoard
+        $gotACnt = Get-SelectedAiCount; $gotAS3 = Get-SeatClientBySlot -Slot 3; $gotAS4 = Get-SeatClientBySlot -Slot 4
+        $rtAOk = ($gotACnt -eq 4) -and ($gotAS3 -eq "Codex") -and ($gotAS4 -eq "Hermes")
+        $script:BlackboardPath = $boardB
+        Populate-SeatClientDropdowns -forceFromBoard
+        $gotBCnt = Get-SelectedAiCount
+        $rtBOk = ($gotBCnt -eq 2)
+        $perBoardOk = $rtAOk -and $rtBOk
+
+        if ($defOk -and $v1Ok -and $v2Ok -and $v3Ok -and $v4Ok -and $dualBlockedAt4 -and $notBlockedAt2 -and $singleOkAt4 -and $gateBlocksSeat4 -and $gatePassesAt3 -and $gatePassesAt4 -and $emit4Ok -and $loweredOk -and $codex4Ok -and $codexSyncOk -and $clearAll4Ok -and $perBoardOk) {
             Add-Pass "HUM39_AI_COUNT_SEATS"
         } else {
-            Add-Fail "HUM39_AI_COUNT_SEATS def=$defOk v=$v1Ok/$v2Ok/$v3Ok/$v4Ok guard=$dualBlockedAt4/$notBlockedAt2/$singleOkAt4 gate=$gateBlocksSeat4/$gatePassesAt3/$gatePassesAt4 emit4=$emit4Ok lowered=$loweredOk codex4=$codex4Ok"
+            $dbgKeys = if ($script:ClientConfig -and $script:ClientConfig.boardSeats) { (@($script:ClientConfig.boardSeats.PSObject.Properties | ForEach-Object { $_.Name }) -join ';') } else { 'NULL' }
+            $dbgCfgAi = if ($script:ClientConfig) { [string]$script:ClientConfig.aiCount } else { 'NULL' }
+            $dbgA = if ($script:ClientConfig -and $script:ClientConfig.boardSeats -and $script:ClientConfig.boardSeats.$resA) { "OK($($script:ClientConfig.boardSeats.$resA.aiCount))" } else { 'MISS' }
+            Add-Fail "HUM39_AI_COUNT_SEATS def=$defOk v=$v1Ok/$v2Ok/$v3Ok/$v4Ok guard=$dualBlockedAt4/$notBlockedAt2/$singleOkAt4 gate=$gateBlocksSeat4/$gatePassesAt3/$gatePassesAt4 emit4=$emit4Ok lowered=$loweredOk codex4=$codex4Ok codexSync=$codexSyncOk clear4=$clearAll4Ok perBoard=$perBoardOk(A=$gotACnt/$gotAS3/$gotAS4 B=$gotBCnt cfgAi=$dbgCfgAi resA=$resA aRec=$dbgA keys=$dbgKeys)"
         }
     } finally {
         $script:BlackboardPath = $origH39Board
