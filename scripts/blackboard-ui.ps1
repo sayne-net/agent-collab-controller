@@ -2712,6 +2712,9 @@ if ($cbAiCount) {
         Update-AiSeatVisibility -Count $cnt
         Update-SeatClientLabels
         Check-Safety
+        if (-not $script:SuppressFormDirty -and -not $script:SuppressSeatSave) {
+            Save-ClientConfiguration
+        }
         if (-not $script:SuppressFormDirty) { $script:FormDirty = $true }
     })
 }
@@ -3215,14 +3218,13 @@ function Populate-SeatClientDropdowns {
         if ($idxExtra -ge 0) { $cbExtra.SelectedIndex = $idxExtra } else { $cbExtra.SelectedIndex = 0 }
     }
 
+    # Never leak a previous board's global aiCount=4 into a board that has no saved per-board
+    # aiCount (AG-164): prefer the board's own role-table row count (1..4), else default to 2.
     $initAiCount = 2
     if ($boardAiCount -ge 1 -and $boardAiCount -le 4) {
         $initAiCount = $boardAiCount
-    } elseif ($script:ClientConfig -and $script:ClientConfig.PSObject.Properties['aiCount']) {
-        $parsedAi = 0
-        if ([int]::TryParse([string]$script:ClientConfig.aiCount, [ref]$parsedAi) -and $parsedAi -ge 1 -and $parsedAi -le 4) {
-            $initAiCount = $parsedAi
-        }
+    } elseif ($fileSeats -and $fileSeats.Count -ge 1 -and $fileSeats.Count -le 4) {
+        $initAiCount = $fileSeats.Count
     }
     Set-SelectedAiCount -Count $initAiCount
 
@@ -15950,13 +15952,60 @@ DS-PAD-UNCHANGED
         $rtBOk = ($gotBCnt -eq 2)
         $perBoardOk = $rtAOk -and $rtBOk
 
-        if ($defOk -and $v1Ok -and $v2Ok -and $v3Ok -and $v4Ok -and $dualBlockedAt4 -and $notBlockedAt2 -and $singleOkAt4 -and $gateBlocksSeat4 -and $gatePassesAt3 -and $gatePassesAt4 -and $emit4Ok -and $loweredOk -and $codex4Ok -and $codexSyncOk -and $clearAll4Ok -and $perBoardOk) {
+        # (9) Legacy 2-AI board with NO per-board aiCount must NOT inherit global top-level aiCount=4
+        $boardLeg = Join-Path $hum39Dir "boardLegacy.md"
+        $legText = @(
+            "# Dual-Session Agent Blackboard",
+            "",
+            "## Agent Roles & Safety",
+            "",
+            "| Participant | Active Role | Status | Sign-off (Complete) |",
+            "|-------------|-------------|--------|---------------------|",
+            "| **Human (Lead)** | ``lead`` | Active | [ ] |",
+            "| **AI 1** | ``advise`` | Active | [ ] |",
+            "| **AI 2** | ``advise`` | Active | [ ] |"
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($boardLeg, $legText, [System.Text.Encoding]::UTF8)
+        $resLeg = Get-ResolvedFilesystemPath $boardLeg
+        if (-not $resLeg) { $resLeg = [System.IO.Path]::GetFullPath($boardLeg) }
+        $bsMapLeg = [PSCustomObject]@{}
+        $bsMapLeg | Add-Member -NotePropertyName $resLeg -NotePropertyValue ([PSCustomObject]@{ seat1 = "AI 1"; seat2 = "AI 2" }) -Force
+        $legCfg = [PSCustomObject]@{
+            seat1 = "AI 1"; seat2 = "AI 2"; seat3 = "AI 3"; seat4 = "AI 4"; aiCount = 4
+            boardPath = $boardLeg; recentBoards = @(); workspaces = @()
+            boardSeats = $bsMapLeg
+            profiles = $twoProfiles
+        }
+        [System.IO.File]::WriteAllText($script:ClientsConfigPath, ($legCfg | ConvertTo-Json -Depth 10), [System.Text.Encoding]::UTF8)
+        $script:BlackboardPath = $boardLeg
+        Populate-SeatClientDropdowns -forceFromBoard
+        $legacyNoLeakOk = ((Get-SelectedAiCount) -eq 2)
+
+        # (10) Changing cbAiCount persists aiCount to disk without closing the window
+        $persistCfgPath = Join-Path $hum39Dir "persist-clients.json"
+        [System.IO.File]::WriteAllText($persistCfgPath, ($legCfg | ConvertTo-Json -Depth 10), [System.Text.Encoding]::UTF8)
+        $script:ClientsConfigPath = $persistCfgPath
+        $script:ClientConfig = Get-ClientConfiguration
+        $prevDirtyP = $script:SuppressFormDirty
+        $prevSeatP = $script:SuppressSeatSave
+        $script:SuppressFormDirty = $false
+        $script:SuppressSeatSave = $false
+        try {
+            $cbAiCount.SelectedIndex = 2 # "3"
+            $reloadedP = Get-Content $persistCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $persistOnChangeOk = ([int]$reloadedP.aiCount -eq 3)
+        } finally {
+            $script:SuppressFormDirty = $prevDirtyP
+            $script:SuppressSeatSave = $prevSeatP
+        }
+
+        if ($defOk -and $v1Ok -and $v2Ok -and $v3Ok -and $v4Ok -and $dualBlockedAt4 -and $notBlockedAt2 -and $singleOkAt4 -and $gateBlocksSeat4 -and $gatePassesAt3 -and $gatePassesAt4 -and $emit4Ok -and $loweredOk -and $codex4Ok -and $codexSyncOk -and $clearAll4Ok -and $perBoardOk -and $legacyNoLeakOk -and $persistOnChangeOk) {
             Add-Pass "HUM39_AI_COUNT_SEATS"
         } else {
             $dbgKeys = if ($script:ClientConfig -and $script:ClientConfig.boardSeats) { (@($script:ClientConfig.boardSeats.PSObject.Properties | ForEach-Object { $_.Name }) -join ';') } else { 'NULL' }
             $dbgCfgAi = if ($script:ClientConfig) { [string]$script:ClientConfig.aiCount } else { 'NULL' }
             $dbgA = if ($script:ClientConfig -and $script:ClientConfig.boardSeats -and $script:ClientConfig.boardSeats.$resA) { "OK($($script:ClientConfig.boardSeats.$resA.aiCount))" } else { 'MISS' }
-            Add-Fail "HUM39_AI_COUNT_SEATS def=$defOk v=$v1Ok/$v2Ok/$v3Ok/$v4Ok guard=$dualBlockedAt4/$notBlockedAt2/$singleOkAt4 gate=$gateBlocksSeat4/$gatePassesAt3/$gatePassesAt4 emit4=$emit4Ok lowered=$loweredOk codex4=$codex4Ok codexSync=$codexSyncOk clear4=$clearAll4Ok perBoard=$perBoardOk(A=$gotACnt/$gotAS3/$gotAS4 B=$gotBCnt cfgAi=$dbgCfgAi resA=$resA aRec=$dbgA keys=$dbgKeys)"
+            Add-Fail "HUM39_AI_COUNT_SEATS def=$defOk v=$v1Ok/$v2Ok/$v3Ok/$v4Ok guard=$dualBlockedAt4/$notBlockedAt2/$singleOkAt4 gate=$gateBlocksSeat4/$gatePassesAt3/$gatePassesAt4 emit4=$emit4Ok lowered=$loweredOk codex4=$codex4Ok codexSync=$codexSyncOk clear4=$clearAll4Ok perBoard=$perBoardOk(A=$gotACnt/$gotAS3/$gotAS4 B=$gotBCnt cfgAi=$dbgCfgAi resA=$resA aRec=$dbgA keys=$dbgKeys) legacyNoLeak=$legacyNoLeakOk persistOnChange=$persistOnChangeOk"
         }
     } finally {
         $script:BlackboardPath = $origH39Board
