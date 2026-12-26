@@ -42,8 +42,8 @@
       "process": "DeepSeek Harness",
       "composerYFromBottom": 110,
       "composerWidthPercent": 50,
-      "newChatVia": "none",
-      "newChatKeys": "",
+      "newChatVia": "keys",
+      "newChatKeys": "^n",
       "description": "DeepSeek V4 Flash (DeepSeek Harness IDE)"
     },
     "Hermes": {
